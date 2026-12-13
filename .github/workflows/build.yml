@@ -214,6 +214,9 @@ jobs:
 
           sub('android/app/build.gradle', 'applicationId "dk.kjeldsen.carwingsflutter"', 'applicationId "dk.kjeldsen.carwingsflutter.mod"')
           sub('android/app/src/main/AndroidManifest.xml', 'android:label="My Leaf"', 'android:label="My Leaf Mod"')
+          # Turn off code shrinking, which can strip classes the app needs at startup
+          sub('android/app/build.gradle', 'signingConfig signingConfigs.release\n',
+              'signingConfig signingConfigs.release\n            minifyEnabled false\n            shrinkResources false\n')
           print('My Leaf Mod changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
