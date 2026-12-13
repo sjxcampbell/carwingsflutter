@@ -25,8 +25,13 @@ jobs:
       - name: Apply the Mod changes
         run: |
           cat > "$RUNNER_TEMP/mod.py" <<'MODSCRIPT'
-          # Applies the My Leaf Mod changes to a fresh copy of the source
+          # Applies the MTC Leaf changes to a fresh copy of the source
           from pathlib import Path
+
+          def write(path, text):
+              p = Path(path)
+              p.parent.mkdir(parents=True, exist_ok=True)
+              p.write_text(text)
 
           def sub(path, old, new):
               p = Path(path)
@@ -35,59 +40,229 @@ jobs:
                   raise SystemExit(f'{path}: expected one match for {old!r}, found {s.count(old)}')
               p.write_text(s.replace(old, new))
 
-          def regex_sub(path, pattern, new, count):
+          def cut(path, start, end, new):
+              """Replace everything from start up to (not including) end."""
               p = Path(path)
-              s, n = re.subn(pattern, new, p.read_text())
-              if n != count:
-                  raise SystemExit(f'{path}: expected {count} matches for {pattern!r}, found {n}')
-              p.write_text(s)
+              s = p.read_text()
+              a = s.find(start)
+              b = s.find(end, a + 1)
+              if a < 0 or b < 0:
+                  raise SystemExit(f'{path}: could not find the section starting {start!r}')
+              p.write_text(s[:a] + new + s[b:])
 
-          import re
+          LIB = 'lib/nissanconnect/'
+          RES = 'android/app/src/main/res/'
 
-          Path('lib/nissanconnect/net_energy.dart').write_text(r"""import 'package:carwingsflutter/preferences_types.dart';
-          import 'package:dartnissanconnect/dartnissanconnect.dart';
+          # ---- Energy figures. Nissan's "consumed" is net, so gross = net + regen ----
+          write(LIB + 'net_energy.dart', r"""import 'package:dartnissanconnect/dartnissanconnect.dart';
 
           double? _number(String text) =>
               double.tryParse(text.split(' ').first.replaceAll(',', ''));
 
-          /// Net energy = gross consumption minus energy recovered by regen.
-          double? _net(NissanConnectStats stats) {
-            final gross = _number(stats.kWhUsed);
-            final regen = _number(stats.kWhGained);
-            if (gross == null || regen == null) return null;
-            return gross - regen;
-          }
-
-          String netKWh(NissanConnectStats? stats) {
-            final net = stats == null ? null : _net(stats);
-            return net == null ? '-' : '${net.toStringAsFixed(2)} kWh';
-          }
-
-          /// Efficiency based on net energy, in the unit chosen in Preferences.
-          String netEfficiency(NissanConnectStats? stats, GeneralSettings settings) {
+          String grossKWh(NissanConnectStats? stats) {
             if (stats == null) return '-';
-            final net = _net(stats);
-            final gross = _number(stats.kWhUsed);
-            final perKWh = _number(
-                settings.useMiles ? stats.milesPerKWh : stats.kilometersPerKWh);
-            if (net == null || gross == null || perKWh == null) return '-';
-            if (net <= 0 || gross <= 0 || !perKWh.isFinite || perKWh <= 0) return '-';
-            final value = perKWh * gross / net;
-            final unit = settings.useMiles ? 'mi' : 'km';
-            return settings.useMileagePerKWh
-                ? '${value.toStringAsFixed(2)} $unit/kWh'
-                : '${(1 / value).toStringAsFixed(2)} kWh/$unit';
+            final net = _number(stats.kWhUsed);
+            final regen = _number(stats.kWhGained);
+            if (net == null || regen == null) return '-';
+            return '${(net + regen).toStringAsFixed(2)} kWh';
           }
           """)
 
-          Path('lib/nissanconnect/door_status_page.dart').write_text(r"""import 'dart:convert';
+          # ---- Trip list, tidied ----
+          write(LIB + 'trip_detail_list.dart', r"""import 'dart:io';
+
+          import 'package:carwingsflutter/nissanconnect/net_energy.dart';
+          import 'package:carwingsflutter/preferences_manager.dart';
+          import 'package:carwingsflutter/preferences_types.dart';
+          import 'package:carwingsflutter/safe_area_scaffold.dart';
+          import 'package:carwingsflutter/session.dart';
+          import 'package:dartnissanconnect/dartnissanconnect.dart';
+          import 'package:flutter/material.dart';
+          import 'package:intl/intl.dart';
+
+          class TripDetailList extends StatefulWidget {
+            TripDetailList(this.session);
+
+            final Session session;
+
+            @override
+            State<TripDetailList> createState() => _TripDetailListState();
+          }
+
+          class _TripDetailListState extends State<TripDetailList> {
+            GeneralSettings _generalSettings = GeneralSettings();
+
+            DateTime _currentDate = DateTime(DateTime.now().year, DateTime.now().month);
+
+            final DateFormat _dateFormat = DateFormat(
+                Platform.localeName == 'en_US' ? 'EEEE, MMM d' : 'EEEE d MMM');
+
+            List<NissanConnectStats>? _statsTrips;
+
+            @override
+            void initState() {
+              super.initState();
+              _update();
+            }
+
+            Future<void> _update() async {
+              setState(() {
+                _statsTrips = null;
+              });
+              final trips = await widget.session.nissanConnect.vehicle
+                  .requestMonthlyTripsStatistics(_currentDate);
+              final settings = await PreferencesManager.getGeneralSettings();
+              if (!mounted) return;
+              setState(() {
+                _statsTrips = trips;
+                _generalSettings = settings;
+              });
+            }
+
+            void _pickDate() {
+              showDatePicker(
+                context: context,
+                initialDate: _currentDate,
+                firstDate: _currentDate.subtract(Duration(days: 90)),
+                lastDate: DateTime.now(),
+                selectableDayPredicate: (date) => date.day == 1,
+              ).then((date) {
+                if (date != null) {
+                  _currentDate = DateTime(date.year, date.month, date.day);
+                  _update();
+                }
+              });
+            }
+
+            Widget _figure(String label, String value, {bool bold = false}) {
+              return Expanded(
+                child: Column(
+                  children: <Widget>[
+                    Text(label, style: TextStyle(fontSize: 12.0, color: Colors.grey)),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        value,
+                        style: TextStyle(
+                          fontSize: 16.0,
+                          fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            Widget _day(NissanConnectStats trip) {
+              final efficiency = _generalSettings.useMileagePerKWh
+                  ? _generalSettings.useMiles
+                      ? trip.milesPerKWh
+                      : trip.kilometersPerKWh
+                  : _generalSettings.useMiles
+                      ? trip.kWhPerMiles
+                      : trip.kWhPerKilometers;
+              return Card(
+                margin: const EdgeInsets.only(top: 12.0),
+                child: Padding(
+                  padding: const EdgeInsets.all(12.0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(_dateFormat.format(trip.date),
+                          style: TextStyle(fontSize: 18.0, fontWeight: FontWeight.bold)),
+                      const Divider(),
+                      Row(
+                        children: <Widget>[
+                          _figure(
+                              'Distance',
+                              _generalSettings.useMiles
+                                  ? trip.travelDistanceMiles
+                                  : trip.travelDistanceKilometers),
+                          _figure('Trips', '${trip.tripsNumber}'),
+                          _figure('Time', '${trip.travelTime.inMinutes} min'),
+                          _figure('Efficiency', efficiency),
+                        ],
+                      ),
+                      const SizedBox(height: 8.0),
+                      Row(
+                        children: <Widget>[
+                          _figure('Gross', grossKWh(trip)),
+                          _figure('Regen', trip.kWhGained),
+                          _figure('Net', trip.kWhUsed, bold: true),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return SafeAreaScaffold(
+                appBar: AppBar(
+                  title: Text('Trip Details'),
+                  actions: <Widget>[
+                    IconButton(icon: Icon(Icons.calendar_today), onPressed: _pickDate),
+                  ],
+                ),
+                body: _statsTrips != null
+                    ? ListView(
+                        padding: const EdgeInsets.fromLTRB(12.0, 0.0, 12.0, 12.0),
+                        children: _statsTrips!
+                            .where((trip) => trip.tripsNumber > 0)
+                            .map(_day)
+                            .toList(),
+                      )
+                    : Center(child: CircularProgressIndicator()),
+              );
+            }
+          }
+          """)
+
+          # ---- Daily and monthly cards: add Gross, Regen and Net ----
+          for card in [LIB + 'statistics_daily_card.dart', LIB + 'statistics_monthly_card.dart']:
+              sub(card, "import 'package:carwingsflutter/preferences_manager.dart';",
+                  "import 'package:carwingsflutter/nissanconnect/net_energy.dart';\nimport 'package:carwingsflutter/preferences_manager.dart';")
+              sub(card, "Text('Consumption'),", "Text('Gross'),")
+              sub(card, 'Text(kWhUsed, style: TextStyle(fontSize: 25.0)),',
+                  'Text(grossKWh(_stats), style: TextStyle(fontSize: 25.0)),')
+              text = Path(card).read_text()
+              at = text.rfind('              Row(\n', 0, text.index("Text('Distance covered')"))
+              if at < 0:
+                  raise SystemExit(f'{card}: distance row not found')
+              Path(card).write_text(text[:at] + """              Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: <Widget>[
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text('Regen'),
+                                Text(_stats?.kWhGained ?? '-',
+                                    style: TextStyle(fontSize: 25.0)),
+                              ],
+                            ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text('Net'),
+                                Text(_stats?.kWhUsed ?? '-',
+                                    style: TextStyle(fontSize: 25.0)),
+                              ],
+                            ),
+                          ],
+                        ),
+          """ + text[at:])
+
+          # ---- Door status test screen (read only) ----
+          write(LIB + 'door_status_page.dart', r"""import 'dart:convert';
 
           import 'package:carwingsflutter/safe_area_scaffold.dart';
           import 'package:carwingsflutter/session.dart';
           import 'package:dartnissanconnect/src/util/my_nissan_settings.dart';
           import 'package:flutter/material.dart';
 
-          /// Test screen: shows exactly what Nissan returns for lock status. Read only.
           class DoorStatusPage extends StatefulWidget {
             DoorStatusPage(this.session);
 
@@ -115,7 +290,6 @@ jobs:
                       '${MyNissanSettings.eu.carAdapterBaseUrl}/v1/cars/${vehicle.vin}/lock-status',
                   method: 'GET',
                 );
-                // Only the attributes are shown, so the VIN stays off screen
                 final body = response.body;
                 final data = body is Map ? body['data'] : null;
                 final attributes = data is Map ? data['attributes'] : null;
@@ -142,82 +316,373 @@ jobs:
           }
           """)
 
-          IMPORT = "import 'package:carwingsflutter/nissanconnect/net_energy.dart';\nimport 'package:carwingsflutter/preferences_manager.dart';"
-          EFFICIENCY = r"""'\$\{_generalSettings\.useMileagePerKWh\s*\? _generalSettings\.useMiles\s*\? milesPerKWh\s*: kilometersPerKWh\s*: _generalSettings\.useMiles\s*\? kWhPerMiles\s*: kWhPerKilometers\}',"""
+          # ---- Your own name for the car (kept on the phone only) ----
+          write(LIB + 'car_name.dart', r"""import 'package:flutter/material.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
 
-          for card in ['lib/nissanconnect/statistics_daily_card.dart',
-                       'lib/nissanconnect/statistics_monthly_card.dart']:
-              sub(card, "import 'package:carwingsflutter/preferences_manager.dart';", IMPORT)
-              sub(card, "Text('Driving efficiency'),", "Text('Net efficiency'),")
-              regex_sub(card, EFFICIENCY, 'netEfficiency(_stats, _generalSettings),', 1)
-              sub(card, "Text('Consumption'),", "Text('Gross'),")
-              # Put the Regen and Net row just above the distance row
-              text = Path(card).read_text()
-              at = text.rfind('              Row(\n', 0, text.index("Text('Distance covered')"))
-              if at < 0:
-                  raise SystemExit(f'{card}: distance row not found')
-              Path(card).write_text(text[:at] + """              Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: <Widget>[
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Text('Regen'),
-                                Text(_stats?.kWhGained ?? '-',
-                                    style: TextStyle(fontSize: 25.0)),
-                              ],
-                            ),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Text('Net'),
-                                Text(netKWh(_stats), style: TextStyle(fontSize: 25.0)),
-                              ],
-                            ),
-                          ],
-                        ),
-          """ + text[at:])
+          class CarName {
+            static const _key = 'carName';
 
-          trips = 'lib/nissanconnect/trip_detail_list.dart'
-          sub(trips, "import 'package:carwingsflutter/preferences_manager.dart';", IMPORT)
-          regex_sub(trips, r"""Text\(\s*_generalSettings\.useMileagePerKWh\s*\? _generalSettings\.useMiles\s*\? trip\.milesPerKWh\s*: trip\.kilometersPerKWh\s*: _generalSettings\.useMiles\s*\? trip\.kWhPerMiles\s*: trip\.kWhPerKilometers,\s*\),""",
-                    'Text(netEfficiency(trip, _generalSettings)),', 1)
-          sub(trips, """                            Text(
-                                        '- ${trip.kWhUsed}',
-                                        style: TextStyle(fontSize: 18.0),
-                                      ),
-                                      Text('+ ${trip.kWhGained}'),
-          """, """                            Text('Gross ${trip.kWhUsed}'),
-                                      Text('Regen ${trip.kWhGained}'),
-                                      Text('Net ${netKWh(trip)}',
-                                          style: TextStyle(
-                                              fontSize: 18.0,
-                                              fontWeight: FontWeight.bold)),
+            static Future<String?> get() async {
+              final prefs = await SharedPreferences.getInstance();
+              return prefs.getString(_key);
+            }
+
+            static Future<void> set(String name) async {
+              final prefs = await SharedPreferences.getInstance();
+              if (name.trim().isEmpty) {
+                await prefs.remove(_key);
+              } else {
+                await prefs.setString(_key, name.trim());
+              }
+            }
+          }
+
+          class CarNameTile extends StatefulWidget {
+            @override
+            State<CarNameTile> createState() => _CarNameTileState();
+          }
+
+          class _CarNameTileState extends State<CarNameTile> {
+            String? _name;
+
+            @override
+            void initState() {
+              super.initState();
+              _load();
+            }
+
+            Future<void> _load() async {
+              final name = await CarName.get();
+              if (mounted) setState(() => _name = name);
+            }
+
+            Future<void> _edit() async {
+              final controller = TextEditingController(text: _name ?? '');
+              final name = await showDialog<String>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: Text('Car name'),
+                  content: TextField(controller: controller, autofocus: true),
+                  actions: <Widget>[
+                    TextButton(
+                        onPressed: () => Navigator.pop(context), child: Text('Cancel')),
+                    TextButton(
+                        onPressed: () => Navigator.pop(context, controller.text),
+                        child: Text('Save')),
+                  ],
+                ),
+              );
+              if (name == null) return;
+              await CarName.set(name);
+              await _load();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return ListTile(
+                leading: Icon(Icons.edit),
+                title: Text('Car name'),
+                subtitle: Text(_name ?? 'Tap to set'),
+                onTap: _edit,
+              );
+            }
+          }
           """)
 
+          # ---- Low charge reminder ----
+          write(LIB + 'low_charge.dart', r"""import 'package:carwingsflutter/background_service.dart';
+          import 'package:dartnissanconnect/dartnissanconnect.dart';
+          import 'package:flutter/material.dart';
+          import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          class LowCharge {
+            static const _enabled = 'lowChargeEnabled';
+            static const _threshold = 'lowChargeThreshold';
+            static const _notified = 'lowChargeNotified';
+
+            static Future<SharedPreferences> _prefs() async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.reload();
+              return prefs;
+            }
+
+            static Future<bool> isEnabled() async =>
+                (await _prefs()).getBool(_enabled) ?? false;
+
+            static Future<int> threshold() async =>
+                (await _prefs()).getInt(_threshold) ?? 20;
+
+            static Future<void> setEnabled(bool value) async {
+              final prefs = await _prefs();
+              await prefs.setBool(_enabled, value);
+              await prefs.remove(_notified);
+            }
+
+            static Future<void> setThreshold(int value) async {
+              final prefs = await _prefs();
+              await prefs.setInt(_threshold, value);
+              await prefs.remove(_notified);
+            }
+
+            static Future<FlutterLocalNotificationsPlugin> _plugin() async {
+              final plugin = FlutterLocalNotificationsPlugin();
+              await plugin.initialize(const InitializationSettings(
+                  android: AndroidInitializationSettings('ic_stat_car')));
+              return plugin;
+            }
+
+            static Future<void> requestPermission() async {
+              final plugin = await _plugin();
+              await plugin
+                  .resolvePlatformSpecificImplementation<
+                      AndroidFlutterLocalNotificationsPlugin>()
+                  ?.requestNotificationsPermission();
+            }
+
+            static Future<void> notify(String title, String body) async {
+              final plugin = await _plugin();
+              await plugin.show(
+                1,
+                title,
+                body,
+                const NotificationDetails(
+                  android: AndroidNotificationDetails(
+                    'low_charge',
+                    'Low charge reminder',
+                    importance: Importance.high,
+                    priority: Priority.high,
+                  ),
+                ),
+              );
+            }
+
+            static Future<void> check(List<NissanConnectVehicle> vehicles) async {
+              if (vehicles.isEmpty || !await isEnabled()) return;
+              final vehicle = vehicles.first;
+              var battery = await vehicle.requestBatteryStatus();
+              // Only ask the car for a new reading if the stored one is old
+              if (DateTime.now().difference(battery.dateTime).inHours >= 3) {
+                await vehicle.requestBatteryStatusRefresh();
+                battery = await vehicle.requestBatteryStatus();
+              }
+              final low = battery.batteryPercentage <= await threshold() &&
+                  !battery.isConnected;
+              final prefs = await _prefs();
+              if (!low) {
+                await prefs.remove(_notified);
+              } else if (!(prefs.getBool(_notified) ?? false)) {
+                await notify('Charge is ${battery.batteryPercentage}%',
+                    'The car is not plugged in.');
+                await prefs.setBool(_notified, true);
+              }
+            }
+          }
+
+          class LowChargeSettings extends StatefulWidget {
+            @override
+            State<LowChargeSettings> createState() => _LowChargeSettingsState();
+          }
+
+          class _LowChargeSettingsState extends State<LowChargeSettings> {
+            bool _on = false;
+            double _level = 20;
+
+            @override
+            void initState() {
+              super.initState();
+              _load();
+            }
+
+            Future<void> _load() async {
+              final on = await LowCharge.isEnabled();
+              final level = await LowCharge.threshold();
+              if (mounted) {
+                setState(() {
+                  _on = on;
+                  _level = level.toDouble();
+                });
+              }
+            }
+
+            Future<void> _toggle(bool value) async {
+              setState(() => _on = value);
+              if (value) await LowCharge.requestPermission();
+              await LowCharge.setEnabled(value);
+              await BackgroundService.sync();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Column(
+                children: <Widget>[
+                  SwitchListTile(
+                    title: Text('Low charge reminder'),
+                    subtitle: Text('Below ${_level.round()}% and not plugged in'),
+                    value: _on,
+                    onChanged: _toggle,
+                  ),
+                  if (_on)
+                    Slider(
+                      value: _level,
+                      min: 5,
+                      max: 50,
+                      divisions: 9,
+                      label: '${_level.round()}%',
+                      onChanged: (value) => setState(() => _level = value),
+                      onChangeEnd: (value) => LowCharge.setThreshold(value.round()),
+                    ),
+                  if (_on)
+                    TextButton(
+                      onPressed: () => LowCharge.notify(
+                          'Test reminder', 'Notifications are working.'),
+                      child: Text('Send test notification'),
+                    ),
+                ],
+              );
+            }
+          }
+          """)
+
+          write('lib/background_service.dart', r"""import 'package:carwingsflutter/nissanconnect/low_charge.dart';
+          import 'package:carwingsflutter/preferences_manager.dart';
+          import 'package:dartcarwings/dartcarwings.dart';
+          import 'package:dartnissanconnect/dartnissanconnect.dart';
+          import 'package:workmanager/workmanager.dart';
+
+          /// Runs about every 30 minutes, also when the app is closed
+          @pragma('vm:entry-point')
+          void backgroundServiceCallback() {
+            Workmanager().executeTask((task, inputData) async {
+              if (inputData == null || inputData[BackgroundService.isWorld] != true) {
+                return true;
+              }
+              try {
+                final nissanConnect = NissanConnectSession();
+                await nissanConnect.login(
+                  username: inputData[BackgroundService.username],
+                  password: inputData[BackgroundService.password],
+                );
+                if (inputData[BackgroundService.keepAlive] == true) {
+                  for (final vehicle in nissanConnect.vehicles) {
+                    await vehicle.requestBatteryStatusRefresh();
+                  }
+                }
+                await LowCharge.check(nissanConnect.vehicles);
+              } catch (e) {
+                return false;
+              }
+              return true;
+            });
+          }
+
+          class BackgroundService {
+            static const isWorld = 'isWorld';
+            static const username = 'username';
+            static const password = 'password';
+            static const keepAlive = 'keepAlive';
+
+            /// Starts or stops the background task to match the settings
+            static Future<void> sync() async {
+              final loginSettings = await PreferencesManager.getLoginSettings();
+              final generalSettings = await PreferencesManager.getGeneralSettings();
+              final reminder = await LowCharge.isEnabled();
+
+              await Workmanager().cancelAll();
+
+              if (loginSettings != null && (generalSettings.keepAlive || reminder)) {
+                await Workmanager().registerPeriodicTask(
+                  '1',
+                  'backgroundJob',
+                  frequency: Duration(minutes: 30),
+                  inputData: {
+                    isWorld: loginSettings.region == CarwingsRegion.World,
+                    username: loginSettings.username,
+                    password: loginSettings.password,
+                    keepAlive: generalSettings.keepAlive,
+                  },
+                );
+              }
+            }
+          }
+          """)
+
+          # ---- Preferences ----
+          prefs = 'lib/preferences_page.dart'
+          sub(prefs, "import 'package:carwingsflutter/background_service.dart';",
+              "import 'package:carwingsflutter/background_service.dart';\nimport 'package:carwingsflutter/nissanconnect/car_name.dart';\nimport 'package:carwingsflutter/nissanconnect/low_charge.dart';")
+          cut(prefs, '              if (value)\n                BackgroundService.enable();', '            },\n          ),',
+              '              await BackgroundService.sync();\n')
+          sub(prefs, """      ListTile(
+                  leading: Icon(Icons.info),
+                  title: Text("Debug log"),""", """      if (widget.session.isWorld()) CarNameTile(),
+                if (widget.session.isWorld()) LowChargeSettings(),
+                ListTile(
+                  leading: Icon(Icons.info),
+                  title: Text("Debug log"),""")
+
+          # ---- Side menu: car name, door status, no Locate or Donate ----
           main = 'lib/main_page.dart'
-          sub(main, "import 'package:carwingsflutter/session.dart';", "import 'package:carwingsflutter/nissanconnect/door_status_page.dart';\nimport 'package:carwingsflutter/session.dart';")
-          sub(main, """          const Divider(),
-                    ListTile(
-                      leading: const Icon(Icons.settings),
-          """, """          if (widget.session.getAPIType() == API_TYPE.NISSANCONNECT)
+          sub(main, "import 'package:carwingsflutter/session.dart';",
+              "import 'package:carwingsflutter/nissanconnect/car_name.dart';\nimport 'package:carwingsflutter/nissanconnect/door_status_page.dart';\nimport 'package:carwingsflutter/session.dart';")
+          sub(main, '    _initInAppPurchases();\n\n', '')
+          cut(main, '          ListTile(\n            leading: const Icon(Icons.map),', '          const Divider(),',
+              """          if (widget.session.getAPIType() == API_TYPE.NISSANCONNECT)
                       ListTile(
                         leading: const Icon(Icons.lock_outline),
                         title: const Text('Door status (test)'),
                         onTap: () => Navigator.of(context).push(MaterialPageRoute(
                             builder: (context) => DoorStatusPage(widget.session))),
                       ),
-                    const Divider(),
-                    ListTile(
-                      leading: const Icon(Icons.settings),
+          """)
+          sub(main, '          _buildDonateListTile(context),\n', '')
+          sub(main, 'title: Text(vehicle.nickname),', """title: FutureBuilder<String?>(
+                      future: CarName.get(),
+                      builder: (context, name) => Text(
+                          (vehicles.length == 1 ? name.data : null) ??
+                              '${vehicle.nickname}'),
+                    ),""")
+
+          # ---- App name and icon ----
+          sub('lib/main.dart', "title: 'My Leaf',", "title: 'MTC Leaf',")
+          manifest = 'android/app/src/main/AndroidManifest.xml'
+          sub(manifest, 'android:label="My Leaf"', 'android:label="MTC Leaf"')
+
+          VECTOR = """<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="{size}dp" android:height="{size}dp"
+              android:viewportWidth="{view}" android:viewportHeight="{view}">
+          {paths}</vector>
+          """
+          def path(data, colour):
+              return f'    <path android:fillColor="{colour}" android:pathData="{data}"/>\n'
+
+          write(RES + 'drawable/mtc_background.xml', VECTOR.format(size=108, view=108,
+              paths=path('M0,0 H108 V108 H0 Z', '#0F4C5C')))
+          write(RES + 'drawable/mtc_foreground.xml', VECTOR.format(size=108, view=108,
+              paths=path('M79,29 C50,27 30,42 30,63 C30,72 37,79 46,79 C69,79 81,58 79,29 Z', '#A7E05B')
+                  + path('M28,79 L37,69 L40,72 L31,82 Z', '#A7E05B')
+                  + path('M61,38 L45,59 L54,59 L49,73 L67,51 L57,51 Z', '#0F4C5C')))
+          write(RES + 'drawable/ic_stat_car.xml', VECTOR.format(size=24, view=24,
+              paths=path('M9,2 H15 V4 H18 V22 H6 V4 H9 Z M13,8 L8,14 H11 L10,19 L16,12 H13 Z', '#FFFFFF')))
+          write(RES + 'mipmap-anydpi-v26/ic_launcher.xml', """<?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/mtc_background"/>
+              <foreground android:drawable="@drawable/mtc_foreground"/>
+          </adaptive-icon>
           """)
 
-          sub('android/app/build.gradle', 'applicationId "dk.kjeldsen.carwingsflutter"', 'applicationId "dk.kjeldsen.carwingsflutter.mod"')
-          sub('android/app/src/main/AndroidManifest.xml', 'android:label="My Leaf"', 'android:label="My Leaf Mod"')
-          # Turn off code shrinking, which can strip classes the app needs at startup
-          sub('android/app/build.gradle', 'signingConfig signingConfigs.release\n',
+          # ---- Android build settings ----
+          gradle = 'android/app/build.gradle'
+          sub(gradle, 'applicationId "dk.kjeldsen.carwingsflutter"', 'applicationId "dk.kjeldsen.carwingsflutter.mod"')
+          # No code shrinking: it stripped classes the app needs at startup
+          sub(gradle, 'signingConfig signingConfigs.release\n',
               'signingConfig signingConfigs.release\n            minifyEnabled false\n            shrinkResources false\n')
-          print('My Leaf Mod changes applied')
+          # Needed by the notification library
+          sub(gradle, '    lintOptions {', '    compileOptions {\n        coreLibraryDesugaringEnabled true\n    }\n\n    lintOptions {')
+          sub(gradle, "dependencies {\n", "dependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n")
+          print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
 
@@ -231,10 +696,11 @@ jobs:
 
       - name: Build the APK
         run: |
+          flutter pub add flutter_local_notifications:19.5.0
           flutter pub get
           flutter build apk --release --target-platform android-arm64
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MyLeafMod
+          name: MTCLeaf
           path: build/app/outputs/flutter-apk/app-release.apk
