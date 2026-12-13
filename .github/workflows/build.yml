@@ -1,0 +1,237 @@
+name: Build My Leaf Mod
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+
+      - name: Apply the Mod changes
+        run: |
+          cat > "$RUNNER_TEMP/mod.py" <<'MODSCRIPT'
+          # Applies the My Leaf Mod changes to a fresh copy of the source
+          from pathlib import Path
+
+          def sub(path, old, new):
+              p = Path(path)
+              s = p.read_text()
+              if s.count(old) != 1:
+                  raise SystemExit(f'{path}: expected one match for {old!r}, found {s.count(old)}')
+              p.write_text(s.replace(old, new))
+
+          def regex_sub(path, pattern, new, count):
+              p = Path(path)
+              s, n = re.subn(pattern, new, p.read_text())
+              if n != count:
+                  raise SystemExit(f'{path}: expected {count} matches for {pattern!r}, found {n}')
+              p.write_text(s)
+
+          import re
+
+          Path('lib/nissanconnect/net_energy.dart').write_text(r"""import 'package:carwingsflutter/preferences_types.dart';
+          import 'package:dartnissanconnect/dartnissanconnect.dart';
+
+          double? _number(String text) =>
+              double.tryParse(text.split(' ').first.replaceAll(',', ''));
+
+          /// Net energy = gross consumption minus energy recovered by regen.
+          double? _net(NissanConnectStats stats) {
+            final gross = _number(stats.kWhUsed);
+            final regen = _number(stats.kWhGained);
+            if (gross == null || regen == null) return null;
+            return gross - regen;
+          }
+
+          String netKWh(NissanConnectStats? stats) {
+            final net = stats == null ? null : _net(stats);
+            return net == null ? '-' : '${net.toStringAsFixed(2)} kWh';
+          }
+
+          /// Efficiency based on net energy, in the unit chosen in Preferences.
+          String netEfficiency(NissanConnectStats? stats, GeneralSettings settings) {
+            if (stats == null) return '-';
+            final net = _net(stats);
+            final gross = _number(stats.kWhUsed);
+            final perKWh = _number(
+                settings.useMiles ? stats.milesPerKWh : stats.kilometersPerKWh);
+            if (net == null || gross == null || perKWh == null) return '-';
+            if (net <= 0 || gross <= 0 || !perKWh.isFinite || perKWh <= 0) return '-';
+            final value = perKWh * gross / net;
+            final unit = settings.useMiles ? 'mi' : 'km';
+            return settings.useMileagePerKWh
+                ? '${value.toStringAsFixed(2)} $unit/kWh'
+                : '${(1 / value).toStringAsFixed(2)} kWh/$unit';
+          }
+          """)
+
+          Path('lib/nissanconnect/door_status_page.dart').write_text(r"""import 'dart:convert';
+
+          import 'package:carwingsflutter/safe_area_scaffold.dart';
+          import 'package:carwingsflutter/session.dart';
+          import 'package:dartnissanconnect/src/util/my_nissan_settings.dart';
+          import 'package:flutter/material.dart';
+
+          /// Test screen: shows exactly what Nissan returns for lock status. Read only.
+          class DoorStatusPage extends StatefulWidget {
+            DoorStatusPage(this.session);
+
+            final Session session;
+
+            @override
+            State<DoorStatusPage> createState() => _DoorStatusPageState();
+          }
+
+          class _DoorStatusPageState extends State<DoorStatusPage> {
+            String _text = 'Loading...';
+
+            @override
+            void initState() {
+              super.initState();
+              _load();
+            }
+
+            Future<void> _load() async {
+              String text;
+              try {
+                final vehicle = widget.session.nissanConnect.vehicle;
+                final response = await vehicle.session.requestWithRetry(
+                  endpoint:
+                      '${MyNissanSettings.eu.carAdapterBaseUrl}/v1/cars/${vehicle.vin}/lock-status',
+                  method: 'GET',
+                );
+                // Only the attributes are shown, so the VIN stays off screen
+                final body = response.body;
+                final data = body is Map ? body['data'] : null;
+                final attributes = data is Map ? data['attributes'] : null;
+                text = 'Response code: ${response.statusCode}\n\n' +
+                    (attributes == null
+                        ? 'No door data returned.'
+                        : JsonEncoder.withIndent('  ').convert(attributes));
+              } catch (e) {
+                text = 'Request failed (${e.runtimeType}).';
+              }
+              if (mounted) setState(() => _text = text);
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return SafeAreaScaffold(
+                appBar: AppBar(title: Text('Door status (test)')),
+                body: SingleChildScrollView(
+                  padding: const EdgeInsets.all(15.0),
+                  child: Text(_text, style: TextStyle(fontSize: 16.0)),
+                ),
+              );
+            }
+          }
+          """)
+
+          IMPORT = "import 'package:carwingsflutter/nissanconnect/net_energy.dart';\nimport 'package:carwingsflutter/preferences_manager.dart';"
+          EFFICIENCY = r"""'\$\{_generalSettings\.useMileagePerKWh\s*\? _generalSettings\.useMiles\s*\? milesPerKWh\s*: kilometersPerKWh\s*: _generalSettings\.useMiles\s*\? kWhPerMiles\s*: kWhPerKilometers\}',"""
+
+          for card in ['lib/nissanconnect/statistics_daily_card.dart',
+                       'lib/nissanconnect/statistics_monthly_card.dart']:
+              sub(card, "import 'package:carwingsflutter/preferences_manager.dart';", IMPORT)
+              sub(card, "Text('Driving efficiency'),", "Text('Net efficiency'),")
+              regex_sub(card, EFFICIENCY, 'netEfficiency(_stats, _generalSettings),', 1)
+              sub(card, "Text('Consumption'),", "Text('Gross'),")
+              # Put the Regen and Net row just above the distance row
+              text = Path(card).read_text()
+              at = text.rfind('              Row(\n', 0, text.index("Text('Distance covered')"))
+              if at < 0:
+                  raise SystemExit(f'{card}: distance row not found')
+              Path(card).write_text(text[:at] + """              Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: <Widget>[
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text('Regen'),
+                                Text(_stats?.kWhGained ?? '-',
+                                    style: TextStyle(fontSize: 25.0)),
+                              ],
+                            ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text('Net'),
+                                Text(netKWh(_stats), style: TextStyle(fontSize: 25.0)),
+                              ],
+                            ),
+                          ],
+                        ),
+          """ + text[at:])
+
+          trips = 'lib/nissanconnect/trip_detail_list.dart'
+          sub(trips, "import 'package:carwingsflutter/preferences_manager.dart';", IMPORT)
+          regex_sub(trips, r"""Text\(\s*_generalSettings\.useMileagePerKWh\s*\? _generalSettings\.useMiles\s*\? trip\.milesPerKWh\s*: trip\.kilometersPerKWh\s*: _generalSettings\.useMiles\s*\? trip\.kWhPerMiles\s*: trip\.kWhPerKilometers,\s*\),""",
+                    'Text(netEfficiency(trip, _generalSettings)),', 1)
+          sub(trips, """                            Text(
+                                        '- ${trip.kWhUsed}',
+                                        style: TextStyle(fontSize: 18.0),
+                                      ),
+                                      Text('+ ${trip.kWhGained}'),
+          """, """                            Text('Gross ${trip.kWhUsed}'),
+                                      Text('Regen ${trip.kWhGained}'),
+                                      Text('Net ${netKWh(trip)}',
+                                          style: TextStyle(
+                                              fontSize: 18.0,
+                                              fontWeight: FontWeight.bold)),
+          """)
+
+          main = 'lib/main_page.dart'
+          sub(main, "import 'package:carwingsflutter/session.dart';", "import 'package:carwingsflutter/nissanconnect/door_status_page.dart';\nimport 'package:carwingsflutter/session.dart';")
+          sub(main, """          const Divider(),
+                    ListTile(
+                      leading: const Icon(Icons.settings),
+          """, """          if (widget.session.getAPIType() == API_TYPE.NISSANCONNECT)
+                      ListTile(
+                        leading: const Icon(Icons.lock_outline),
+                        title: const Text('Door status (test)'),
+                        onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                            builder: (context) => DoorStatusPage(widget.session))),
+                      ),
+                    const Divider(),
+                    ListTile(
+                      leading: const Icon(Icons.settings),
+          """)
+
+          sub('android/app/build.gradle', 'applicationId "dk.kjeldsen.carwingsflutter"', 'applicationId "dk.kjeldsen.carwingsflutter.mod"')
+          sub('android/app/src/main/AndroidManifest.xml', 'android:label="My Leaf"', 'android:label="My Leaf Mod"')
+          print('My Leaf Mod changes applied')
+          MODSCRIPT
+          python3 "$RUNNER_TEMP/mod.py"
+
+      - name: Set up the signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then echo "The SIGNING_KEY secret is missing"; exit 1; fi
+          echo "$SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/mod.p12"
+          printf 'storeFile=%s\nstorePassword=myleafmod\nkeyPassword=myleafmod\nkeyAlias=mod\n' "$RUNNER_TEMP/mod.p12" > android/key.properties
+
+      - name: Build the APK
+        run: |
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyLeafMod
+          path: build/app/outputs/flutter-apk/app-release.apk
