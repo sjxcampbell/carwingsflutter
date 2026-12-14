@@ -1691,6 +1691,344 @@ jobs:
               '                child: const AppLogo(),\n')
           sub(login, "'My Leaf greets you welcome!'", "'MTC Leaf welcomes you'")
 
+          # ---- Charts: no separate Gross and Regen graphs (still listed in the figures) ----
+          charts = LIB + 'charts_page.dart'
+          sub(charts, "enum Measure { miles, efficiency, gross, regen, net, cost }",
+              "enum Measure { miles, efficiency, net, cost }")
+          sub(charts, "  Measure.gross: 'Gross',\n  Measure.regen: 'Regen',\n", "")
+          sub(charts, """    case Measure.gross:
+                return t.gross;
+              case Measure.regen:
+                return t.regen;
+          """, "")
+
+          # ---- Vehicle status page, opened from the padlock strip ----
+          write(LIB + 'vehicle_status_page.dart', r"""import 'package:carwingsflutter/safe_area_scaffold.dart';
+          import 'package:carwingsflutter/session.dart';
+          import 'package:dartnissanconnect/src/util/my_nissan_settings.dart';
+          import 'package:flutter/material.dart';
+          import 'package:intl/intl.dart' show DateFormat;
+
+          const _wheels = ['fl', 'fr', 'rl', 'rr'];
+          const _lowPsi = 32.0;
+
+          /// Read-only: asks Nissan for door, lock and tyre information
+          class VehicleStatusPage extends StatefulWidget {
+            VehicleStatusPage(this.session);
+
+            final Session session;
+
+            @override
+            State<VehicleStatusPage> createState() => _VehicleStatusPageState();
+          }
+
+          class _VehicleStatusPageState extends State<VehicleStatusPage> {
+            Map? _doors;
+            Map? _tyres;
+            String _tyreNote = '';
+            bool _loading = true;
+
+            @override
+            void initState() {
+              super.initState();
+              _load();
+            }
+
+            Future<dynamic> _get(String name) {
+              final vehicle = widget.session.nissanConnect.vehicle;
+              return vehicle.session.requestWithRetry(
+                endpoint:
+                    '${MyNissanSettings.eu.carAdapterBaseUrl}/v1/cars/${vehicle.vin}/$name',
+                method: 'GET',
+              );
+            }
+
+            Future<void> _load() async {
+              setState(() => _loading = true);
+              Map? doors;
+              Map? tyres;
+              var note = '';
+              try {
+                final response = await _get('lock-status');
+                doors = response.body['data']['attributes'] as Map;
+              } catch (_) {}
+              try {
+                final response = await _get('pressure');
+                if (response.statusCode >= 400) {
+                  note = 'Nissan did not send tyre pressures (code ${response.statusCode}).';
+                } else {
+                  tyres = response.body['data']['attributes'] as Map;
+                }
+              } catch (e) {
+                note = 'Could not read tyre pressures (${e.runtimeType}).';
+              }
+              if (!mounted) return;
+              setState(() {
+                _doors = doors;
+                _tyres = tyres;
+                _tyreNote = note;
+                _loading = false;
+              });
+            }
+
+            /// The figure as Nissan sends it
+            double? _raw(String wheel) {
+              dynamic value = _tyres?['${wheel}Pressure'];
+              if (value is Map) value = value['value'];
+              return value is num && value > 0 ? value.toDouble() : null;
+            }
+
+            /// Works out the unit from the size of the number
+            double? _psi(String wheel) {
+              final value = _raw(wheel);
+              if (value == null) return null;
+              if (value >= 1000) return value / 68.9476; // millibar
+              if (value >= 100) return value / 6.89476; // kPa
+              if (value >= 10) return value; // psi
+              return value * 14.5038; // bar
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final doors = _doors;
+              final lock = doors?['lockStatus'];
+              final updated = DateTime.tryParse('${doors?['lastUpdateTime']}');
+              final names = {
+                'doorStatusFrontLeft': 'Front left door',
+                'doorStatusFrontRight': 'Front right door',
+                'doorStatusRearLeft': 'Rear left door',
+                'doorStatusRearRight': 'Rear right door',
+                'hatchStatus': 'Boot',
+                if (doors?['engineHoodStatus'] != null) 'engineHoodStatus': 'Bonnet',
+              };
+              final open = [
+                for (final door in names.entries)
+                  if (doors?[door.key] == 'open') door.value
+              ];
+              final allShut = names.keys.every((key) => doors?[key] == 'closed');
+              final raw = [for (final wheel in _wheels) _raw(wheel)];
+              final textColour =
+                  Theme.of(context).textTheme.bodyMedium?.color ?? Colors.grey;
+
+              return SafeAreaScaffold(
+                appBar: AppBar(
+                  title: Text('Vehicle status'),
+                  actions: [
+                    IconButton(icon: Icon(Icons.refresh), onPressed: _load),
+                  ],
+                ),
+                body: _loading
+                    ? Center(child: CircularProgressIndicator())
+                    : ListView(
+                        padding: const EdgeInsets.all(12.0),
+                        children: [
+                          ListTile(
+                            leading: Icon(
+                              lock == 'locked'
+                                  ? Icons.lock
+                                  : lock == 'unlocked'
+                                      ? Icons.lock_open
+                                      : Icons.help_outline,
+                              color: lock == 'locked'
+                                  ? Colors.green
+                                  : lock == 'unlocked'
+                                      ? Colors.red
+                                      : Colors.grey,
+                              size: 36.0,
+                            ),
+                            title: Text(lock == 'locked'
+                                ? 'Locked'
+                                : lock == 'unlocked'
+                                    ? 'Unlocked'
+                                    : 'Lock status unknown'),
+                            subtitle: Text(open.isNotEmpty
+                                ? 'OPEN: ${open.join(', ')}'
+                                : allShut
+                                    ? 'Doors and boot closed'
+                                    : 'Door status unknown'),
+                            trailing: Text(updated == null
+                                ? ''
+                                : DateFormat('EEE H:mm').format(updated.toLocal())),
+                          ),
+                          Center(
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(maxWidth: 420.0),
+                              child: AspectRatio(
+                                aspectRatio: 360 / 500,
+                                child: CustomPaint(
+                                  painter: _CarPainter(
+                                    doors,
+                                    [for (final wheel in _wheels) _psi(wheel)],
+                                    textColour,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8.0),
+                          Text(
+                            _tyreNote.isNotEmpty
+                                ? _tyreNote
+                                : raw.every((value) => value == null)
+                                    ? 'No tyre pressures received.'
+                                    : 'Amber is below ${_lowPsi.toStringAsFixed(0)} psi. As received: ${raw.map((v) => v?.toStringAsFixed(0) ?? '-').join(', ')}',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 12.0, color: Colors.grey),
+                          ),
+                        ],
+                      ),
+              );
+            }
+          }
+
+          /// A simple car seen from above, front at the top, on a 360 x 500 grid
+          class _CarPainter extends CustomPainter {
+            _CarPainter(this.doors, this.psi, this.textColour);
+
+            final Map? doors;
+            final List<double?> psi;
+            final Color textColour;
+
+            @override
+            void paint(Canvas canvas, Size size) {
+              canvas.scale(size.width / 360);
+              Paint stroke(Color colour, [double width = 2.5]) => Paint()
+                ..color = colour
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = width
+                ..strokeCap = StrokeCap.round
+                ..strokeJoin = StrokeJoin.round;
+              final line = stroke(textColour);
+              final faint = stroke(textColour.withOpacity(0.4), 1.5);
+              const warning = Color(0xFFFF9800);
+
+              // Tyres
+              final tyre = Paint()..color = textColour.withOpacity(0.55);
+              for (final x in [98.0, 244.0]) {
+                for (final y in [100.0, 350.0]) {
+                  canvas.drawRRect(
+                      RRect.fromRectAndRadius(
+                          Rect.fromLTWH(x, y, 18, 56), const Radius.circular(6)),
+                      tyre);
+                }
+              }
+
+              // Body
+              final body = Path()
+                ..moveTo(180, 40)
+                ..cubicTo(228, 40, 252, 56, 252, 96)
+                ..lineTo(252, 410)
+                ..cubicTo(252, 446, 232, 462, 180, 462)
+                ..cubicTo(128, 462, 108, 446, 108, 410)
+                ..lineTo(108, 96)
+                ..cubicTo(108, 56, 132, 40, 180, 40)
+                ..close();
+              canvas.drawPath(body, line);
+
+              // Bonnet, windscreen, roof, rear window
+              canvas.drawPath(
+                  Path()
+                    ..moveTo(128, 158)
+                    ..quadraticBezierTo(180, 138, 232, 158)
+                    ..lineTo(220, 205)
+                    ..quadraticBezierTo(180, 195, 140, 205)
+                    ..close(),
+                  faint);
+              canvas.drawPath(
+                  Path()
+                    ..moveTo(140, 345)
+                    ..quadraticBezierTo(180, 355, 220, 345)
+                    ..lineTo(230, 390)
+                    ..quadraticBezierTo(180, 405, 130, 390)
+                    ..close(),
+                  faint);
+              canvas.drawLine(const Offset(140, 205), const Offset(140, 345), faint);
+              canvas.drawLine(const Offset(220, 205), const Offset(220, 345), faint);
+              // Headlights and mirrors
+              canvas.drawLine(const Offset(122, 66), const Offset(142, 52), line);
+              canvas.drawLine(const Offset(238, 66), const Offset(218, 52), line);
+              canvas.drawLine(const Offset(108, 180), const Offset(92, 172), line);
+              canvas.drawLine(const Offset(252, 180), const Offset(268, 172), line);
+
+              // Doors: hinge point, length, side (-1 left, 1 right)
+              void door(String key, double x, double y, double length, int side) {
+                final state = doors?[key];
+                if (state == 'open') {
+                  final end = Offset(x + side * length * 0.7, y + length * 0.7);
+                  canvas.drawLine(Offset(x, y), end, stroke(warning, 7));
+                } else {
+                  canvas.drawLine(
+                      Offset(x, y + 4),
+                      Offset(x, y + length - 4),
+                      stroke(state == 'closed' ? textColour : Colors.grey, 6));
+                }
+              }
+
+              door('doorStatusFrontLeft', 108, 188, 88, -1);
+              door('doorStatusFrontRight', 252, 188, 88, 1);
+              door('doorStatusRearLeft', 108, 280, 74, -1);
+              door('doorStatusRearRight', 252, 280, 74, 1);
+
+              if (doors?['hatchStatus'] == 'open') {
+                canvas.drawPath(
+                    Path()
+                      ..moveTo(130, 456)
+                      ..lineTo(122, 492)
+                      ..lineTo(238, 492)
+                      ..lineTo(230, 456),
+                    stroke(warning, 6));
+              } else {
+                canvas.drawLine(
+                    const Offset(135, 440),
+                    const Offset(225, 440),
+                    stroke(
+                        doors?['hatchStatus'] == 'closed' ? textColour : Colors.grey, 6));
+              }
+              if (doors?['engineHoodStatus'] == 'open') {
+                canvas.drawLine(
+                    const Offset(130, 30), const Offset(230, 30), stroke(warning, 7));
+              }
+
+              // Tyre pressures, in the order front left, front right, rear left, rear right
+              const centres = [
+                Offset(48, 128),
+                Offset(312, 128),
+                Offset(48, 378),
+                Offset(312, 378),
+              ];
+              for (var i = 0; i < 4; i++) {
+                final value = psi[i];
+                final painter = TextPainter(
+                  text: TextSpan(
+                    text: value == null ? '- psi' : '${value.toStringAsFixed(0)} psi',
+                    style: TextStyle(
+                      fontSize: 20.0,
+                      fontWeight: FontWeight.bold,
+                      color: value != null && value < _lowPsi ? warning : textColour,
+                    ),
+                  ),
+                  textDirection: TextDirection.ltr,
+                )..layout();
+                painter.paint(
+                    canvas, centres[i] - Offset(painter.width / 2, painter.height / 2));
+              }
+            }
+
+            @override
+            bool shouldRepaint(_CarPainter oldDelegate) => true;
+          }
+          """)
+
+          strip = LIB + 'lock_status.dart'
+          sub(strip, "import 'package:carwingsflutter/session.dart';", """import 'package:carwingsflutter/nissanconnect/vehicle_status_page.dart';
+          import 'package:carwingsflutter/session.dart';""")
+          sub(strip, "        onTap: _load,\n", """        onTap: () => Navigator.of(context)
+                      .push(MaterialPageRoute<void>(
+                        builder: (context) => VehicleStatusPage(widget.session),
+                      ))
+                      .then((_) => _load()),
+          """)
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
