@@ -956,6 +956,741 @@ jobs:
                           _figure('Efficiency', efficiency),
           """)
 
+          # ---- One decimal place for energy and efficiency ----
+          write(LIB + 'net_energy.dart', r"""import 'package:dartnissanconnect/dartnissanconnect.dart';
+
+          double? _number(String text) =>
+              double.tryParse(text.split(' ').first.replaceAll(',', ''));
+
+          /// Rounds a figure such as '3.40 kWh' to '3.4 kWh'
+          String oneDp(String? text) {
+            if (text == null) return '-';
+            final parts = text.split(' ');
+            final value = _number(text);
+            if (value == null || !value.isFinite) return text;
+            parts[0] = value.toStringAsFixed(1);
+            return parts.join(' ');
+          }
+
+          String grossKWh(NissanConnectStats? stats) {
+            if (stats == null) return '-';
+            final net = _number(stats.kWhUsed);
+            final regen = _number(stats.kWhGained);
+            if (net == null || regen == null) return '-';
+            return '${(net + regen).toStringAsFixed(1)} kWh';
+          }
+          """)
+          trips = LIB + 'trip_detail_list.dart'
+          sub(trips, "_figure('Regen', trip.kWhGained),", "_figure('Regen', oneDp(trip.kWhGained)),")
+          sub(trips, "_figure('Net', trip.kWhUsed),", "_figure('Net', oneDp(trip.kWhUsed)),")
+          sub(trips, "_figure('Efficiency', efficiency),", "_figure('Efficiency', oneDp(efficiency)),")
+          for card in ('statistics_daily_card.dart', 'statistics_monthly_card.dart'):
+              sub(LIB + card, "Text(_stats?.kWhGained ?? '-',", "Text(oneDp(_stats?.kWhGained),")
+              sub(LIB + card, "Text(_stats?.kWhUsed ?? '-',", "Text(oneDp(_stats?.kWhUsed),")
+              sub(LIB + card, "_stats!.milesPerKWh,", "oneDp(_stats!.milesPerKWh),")
+
+          # ---- Charts ----
+          write(LIB + 'charts_page.dart', r"""import 'dart:math';
+
+          import 'package:carwingsflutter/safe_area_scaffold.dart';
+          import 'package:carwingsflutter/session.dart';
+          import 'package:dartnissanconnect/src/util/my_nissan_settings.dart';
+          import 'package:flutter/material.dart';
+          import 'package:intl/intl.dart' show DateFormat;
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          const _firstYear = 2021;
+          const _barColour = Color(0xFF3BA776);
+          const _selectedColour = Color(0xFFFFB300);
+          const _previousColour = Color(0xFF9E9E9E);
+
+          enum ChartView { days, months, years }
+
+          enum Measure { miles, efficiency, gross, regen, net, cost }
+
+          const _measureNames = {
+            Measure.miles: 'Miles',
+            Measure.efficiency: 'mi/kWh',
+            Measure.gross: 'Gross',
+            Measure.regen: 'Regen',
+            Measure.net: 'Net',
+            Measure.cost: 'Cost',
+          };
+
+          class Totals {
+            double miles = 0;
+            double regen = 0;
+            double net = 0;
+            int trips = 0;
+
+            double get gross => net + regen;
+
+            double? get efficiency => net > 0 ? miles / net : null;
+
+            void add(Totals other) {
+              miles += other.miles;
+              regen += other.regen;
+              net += other.net;
+              trips += other.trips;
+            }
+          }
+
+          Totals _sum(Iterable<Totals?> list) {
+            final total = Totals();
+            for (final item in list) {
+              if (item != null) total.add(item);
+            }
+            return total;
+          }
+
+          double _value(Totals? t, Measure measure, double pence) {
+            if (t == null) return 0;
+            switch (measure) {
+              case Measure.miles:
+                return t.miles;
+              case Measure.efficiency:
+                return t.efficiency ?? 0;
+              case Measure.gross:
+                return t.gross;
+              case Measure.regen:
+                return t.regen;
+              case Measure.net:
+                return t.net;
+              default: // cost
+                return t.net * pence / 100;
+            }
+          }
+
+          class ChartsPage extends StatefulWidget {
+            ChartsPage(this.session);
+
+            final Session session;
+
+            @override
+            State<ChartsPage> createState() => _ChartsPageState();
+          }
+
+          class _ChartsPageState extends State<ChartsPage> {
+            ChartView _view = ChartView.days;
+            Measure _measure = Measure.miles;
+            DateTime _date = DateTime(DateTime.now().year, DateTime.now().month);
+            bool _compare = false;
+            double _pence = 7;
+
+            List<String> _labels = [];
+            List<String> _titles = [];
+            List<Totals?> _bars = [];
+            List<Totals?> _previous = [];
+            int? _selected;
+            bool _loading = true;
+            String? _error;
+            int _request = 0;
+
+            final Map<String, List<Map>> _cache = {};
+
+            @override
+            void initState() {
+              super.initState();
+              _loadPrice();
+              _load();
+            }
+
+            Future<void> _loadPrice() async {
+              final preferences = await SharedPreferences.getInstance();
+              final pence = preferences.getDouble('pencePerKWh');
+              if (pence != null && mounted) setState(() => _pence = pence);
+            }
+
+            /// Nissan's trip history; type 0 = one entry per day, 1 = per month
+            Future<List<Map>> _history(int type, DateTime start, DateTime end) async {
+              final format = DateFormat('yyyy-MM-dd');
+              final key = '$type ${format.format(start)} ${format.format(end)}';
+              final cached = _cache[key];
+              if (cached != null) return cached;
+              final vehicle = widget.session.nissanConnect.vehicle;
+              final response = await vehicle.session.requestWithRetry(
+                endpoint:
+                    '${MyNissanSettings.eu.carAdapterBaseUrl}/v1/cars/${vehicle.vin}/trip-history?start=${format.format(start)}&end=${format.format(end)}&type=$type',
+                method: 'GET',
+              );
+              if (response.statusCode >= 400) {
+                throw Exception('Nissan returned ${response.statusCode}');
+              }
+              final summaries = response.body['data']['attributes']['summaries'] as List;
+              return _cache[key] = List<Map>.from(summaries);
+            }
+
+            Totals _totals(Map trip) {
+              double number(String name) => (trip[name] as num?)?.toDouble() ?? 0;
+              return Totals()
+                ..miles = number('distance') * 0.62137
+                ..net = number('consumedElectricity')
+                ..regen = number('savedElectricity')
+                ..trips = number('tripsNumber').toInt();
+            }
+
+            void _place(List<Totals?> bars, List<Map> summaries, bool byDay) {
+              for (final trip in summaries) {
+                final date = DateTime.tryParse('${trip['firstTripStart']}');
+                if (date == null) continue;
+                final index = (byDay ? date.day : date.month) - 1;
+                if (index >= bars.length) continue;
+                (bars[index] ??= Totals()).add(_totals(trip));
+              }
+            }
+
+            Future<List<Totals?>> _monthDays(DateTime month) async {
+              final days = DateTime(month.year, month.month + 1, 0).day;
+              final bars = List<Totals?>.filled(days, null);
+              final now = DateTime.now();
+              var end = DateTime(month.year, month.month, days);
+              if (end.isAfter(now)) end = now;
+              _place(bars, await _history(0, month, end), true);
+              return bars;
+            }
+
+            Future<List<Totals?>> _yearMonths(int year) async {
+              final bars = List<Totals?>.filled(12, null);
+              final now = DateTime.now();
+              final start = DateTime(year);
+              if (start.isAfter(now)) return bars;
+              var end = DateTime(year, 12, 31);
+              if (end.isAfter(now)) end = now;
+              try {
+                _place(bars, await _history(1, start, end), false);
+              } catch (_) {
+                // Ask for one month at a time instead
+                var worked = false;
+                for (var month = 1; month <= end.month; month++) {
+                  var last = DateTime(year, month + 1, 0);
+                  if (last.isAfter(now)) last = now;
+                  try {
+                    _place(bars, await _history(1, DateTime(year, month), last), false);
+                    worked = true;
+                  } catch (_) {}
+                }
+                if (!worked) rethrow;
+              }
+              return bars;
+            }
+
+            Future<void> _load() async {
+              final request = ++_request;
+              setState(() {
+                _loading = true;
+                _error = null;
+                _selected = null;
+              });
+              try {
+                var labels = <String>[];
+                var titles = <String>[];
+                var bars = <Totals?>[];
+                var previous = <Totals?>[];
+                if (_view == ChartView.days) {
+                  bars = await _monthDays(_date);
+                  for (var day = 1; day <= bars.length; day++) {
+                    labels.add(day == 1 || day % 5 == 0 ? '$day' : '');
+                    titles.add(DateFormat('EEEE d MMMM')
+                        .format(DateTime(_date.year, _date.month, day)));
+                  }
+                } else if (_view == ChartView.months) {
+                  bars = await _yearMonths(_date.year);
+                  if (_compare) previous = await _yearMonths(_date.year - 1);
+                  for (var month = 1; month <= 12; month++) {
+                    final date = DateTime(_date.year, month);
+                    labels.add(DateFormat('MMMMM').format(date));
+                    titles.add(DateFormat('MMMM yyyy').format(date));
+                  }
+                } else {
+                  for (var year = _firstYear; year <= DateTime.now().year; year++) {
+                    Totals? total;
+                    try {
+                      final months = await _yearMonths(year);
+                      if (months.any((m) => m != null)) total = _sum(months);
+                    } catch (_) {}
+                    if (total == null && bars.isEmpty) continue;
+                    bars.add(total);
+                    labels.add('$year');
+                    titles.add('$year');
+                  }
+                }
+                if (!mounted || request != _request) return;
+                setState(() {
+                  _labels = labels;
+                  _titles = titles;
+                  _bars = bars;
+                  _previous = previous;
+                  _loading = false;
+                });
+              } catch (e) {
+                if (!mounted || request != _request) return;
+                setState(() {
+                  _error = 'Could not load the history (${e.runtimeType}).';
+                  _loading = false;
+                });
+              }
+            }
+
+            void _move(int step) {
+              _date = _view == ChartView.days
+                  ? DateTime(_date.year, _date.month + step)
+                  : DateTime(_date.year + step, _date.month);
+              if (_date.isAfter(DateTime.now())) {
+                _date = DateTime(DateTime.now().year, DateTime.now().month);
+              }
+              _load();
+            }
+
+            Future<void> _editPrice() async {
+              final controller = TextEditingController(text: '$_pence');
+              final pence = await showDialog<double>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: Text('Electricity price (pence per kWh)'),
+                  content: TextField(
+                    controller: controller,
+                    autofocus: true,
+                    keyboardType: TextInputType.numberWithOptions(decimal: true),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: Text('Cancel'),
+                    ),
+                    TextButton(
+                      onPressed: () =>
+                          Navigator.pop(context, double.tryParse(controller.text)),
+                      child: Text('Save'),
+                    ),
+                  ],
+                ),
+              );
+              if (pence == null || pence < 0) return;
+              final preferences = await SharedPreferences.getInstance();
+              await preferences.setDouble('pencePerKWh', pence);
+              if (mounted) setState(() => _pence = pence);
+            }
+
+            Widget _figure(String label, String value) => Expanded(
+                  child: Column(
+                    children: [
+                      Text(label, style: TextStyle(fontSize: 12.0, color: Colors.grey)),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(value, style: TextStyle(fontSize: 14.0)),
+                      ),
+                    ],
+                  ),
+                );
+
+            Widget _figures(String title, Totals? t) {
+              final efficiency = t?.efficiency;
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(12.0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title,
+                          style: TextStyle(fontSize: 16.0, fontWeight: FontWeight.bold)),
+                      const Divider(),
+                      if (t == null)
+                        Text('No trips')
+                      else ...[
+                        Row(children: [
+                          _figure('Distance', '${t.miles.toStringAsFixed(0)} mi'),
+                          _figure('Trips', '${t.trips}'),
+                          _figure(
+                              'Efficiency',
+                              efficiency == null
+                                  ? '-'
+                                  : '${efficiency.toStringAsFixed(1)} mi/kWh'),
+                        ]),
+                        const SizedBox(height: 8.0),
+                        Row(children: [
+                          _figure('Gross', '${t.gross.toStringAsFixed(1)} kWh'),
+                          _figure('Regen', '${t.regen.toStringAsFixed(1)} kWh'),
+                          _figure('Net', '${t.net.toStringAsFixed(1)} kWh'),
+                          _figure('Cost',
+                              '£${(t.net * _pence / 100).toStringAsFixed(2)}'),
+                        ]),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            Widget _chart() {
+              final values = [for (final t in _bars) _value(t, _measure, _pence)];
+              final previous = [for (final t in _previous) _value(t, _measure, _pence)];
+              final textColour =
+                  Theme.of(context).textTheme.bodyMedium?.color ?? Colors.grey;
+              return LayoutBuilder(
+                builder: (context, box) => GestureDetector(
+                  onTapDown: (details) {
+                    if (_bars.isEmpty) return;
+                    final width = (box.maxWidth - _ChartPainter.margin) / _bars.length;
+                    final index =
+                        ((details.localPosition.dx - _ChartPainter.margin) / width)
+                            .floor();
+                    if (index >= 0 && index < _bars.length) {
+                      setState(() => _selected = index);
+                    }
+                  },
+                  child: CustomPaint(
+                    size: Size(box.maxWidth, 220),
+                    painter:
+                        _ChartPainter(values, previous, _labels, _selected, textColour),
+                  ),
+                ),
+              );
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final now = DateTime.now();
+              final latest = _view == ChartView.days
+                  ? _date.year == now.year && _date.month == now.month
+                  : _date.year == now.year;
+              final period = _view == ChartView.days
+                  ? DateFormat('MMMM yyyy').format(_date)
+                  : _view == ChartView.months
+                      ? '${_date.year}'
+                      : 'All years';
+              final selected = _selected;
+              return SafeAreaScaffold(
+                appBar: AppBar(title: Text('Charts')),
+                body: ListView(
+                  padding: const EdgeInsets.all(12.0),
+                  children: [
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8.0,
+                      children: [
+                        for (final view in ChartView.values)
+                          ChoiceChip(
+                            label: Text(const {
+                              ChartView.days: 'Days',
+                              ChartView.months: 'Months',
+                              ChartView.years: 'Years',
+                            }[view]!),
+                            selected: _view == view,
+                            onSelected: (_) {
+                              _view = view;
+                              _load();
+                            },
+                          ),
+                      ],
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        IconButton(
+                          icon: Icon(Icons.chevron_left),
+                          onPressed: _view == ChartView.years ? null : () => _move(-1),
+                        ),
+                        Text(period, style: TextStyle(fontSize: 18.0)),
+                        IconButton(
+                          icon: Icon(Icons.chevron_right),
+                          onPressed:
+                              _view == ChartView.years || latest ? null : () => _move(1),
+                        ),
+                      ],
+                    ),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 6.0,
+                      children: [
+                        for (final measure in Measure.values)
+                          ChoiceChip(
+                            label: Text(_measureNames[measure]!),
+                            selected: _measure == measure,
+                            onSelected: (_) => setState(() => _measure = measure),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12.0),
+                    if (_loading)
+                      SizedBox(
+                          height: 220, child: Center(child: CircularProgressIndicator()))
+                    else if (_error != null)
+                      SizedBox(
+                        height: 220,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(_error!),
+                            TextButton(onPressed: _load, child: Text('Try again')),
+                          ],
+                        ),
+                      )
+                    else ...[
+                      _chart(),
+                      if (_view == ChartView.months)
+                        SwitchListTile(
+                          title: Text('Compare with ${_date.year - 1} (grey)'),
+                          value: _compare,
+                          onChanged: (value) {
+                            _compare = value;
+                            _load();
+                          },
+                        ),
+                      const SizedBox(height: 8.0),
+                      if (selected != null && selected < _bars.length)
+                        _figures(_titles[selected], _bars[selected])
+                      else
+                        Center(child: Text('Tap a bar for details')),
+                      if (selected != null &&
+                          _view == ChartView.months &&
+                          selected < _previous.length)
+                        _figures(
+                            DateFormat('MMMM yyyy')
+                                .format(DateTime(_date.year - 1, selected + 1)),
+                            _previous[selected]),
+                      _figures('Total: $period',
+                          _bars.any((t) => t != null) ? _sum(_bars) : null),
+                    ],
+                    TextButton(
+                      onPressed: _editPrice,
+                      child: Text('Cost uses ${_pence % 1 == 0 ? _pence.toInt() : _pence}p per kWh (tap to change)'),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class _ChartPainter extends CustomPainter {
+            _ChartPainter(this.values, this.previous, this.labels, this.selected,
+                this.textColour);
+
+            static const margin = 34.0;
+
+            final List<double> values;
+            final List<double> previous;
+            final List<String> labels;
+            final int? selected;
+            final Color textColour;
+
+            void _text(Canvas canvas, String text, double x, double y,
+                {bool centre = false}) {
+              final painter = TextPainter(
+                text: TextSpan(
+                    text: text, style: TextStyle(fontSize: 10.0, color: textColour)),
+                textDirection: TextDirection.ltr,
+              )..layout();
+              painter.paint(canvas, Offset(centre ? x - painter.width / 2 : x, y));
+            }
+
+            @override
+            void paint(Canvas canvas, Size size) {
+              if (values.isEmpty) {
+                _text(canvas, 'No history found', size.width / 2, size.height / 2,
+                    centre: true);
+                return;
+              }
+              final height = size.height - 24;
+              var top = 0.0;
+              for (final value in [...values, ...previous]) {
+                top = max(top, value);
+              }
+              // Round the top of the scale up to 1, 2 or 5 times a power of ten
+              if (top <= 0) {
+                top = 1;
+              } else {
+                final power = pow(10, (log(top) / ln10).floor()).toDouble();
+                for (final step in [1, 2, 5, 10]) {
+                  if (top <= step * power) {
+                    top = step * power;
+                    break;
+                  }
+                }
+              }
+              final line = Paint()..color = textColour.withOpacity(0.2);
+              for (var i = 0; i <= 2; i++) {
+                final y = 8 + (height - 8) * i / 2;
+                canvas.drawLine(Offset(margin, y), Offset(size.width, y), line);
+                final value = top * (2 - i) / 2;
+                _text(canvas, value.toStringAsFixed(top < 5 ? 1 : 0), 0, y - 6);
+              }
+              final slot = (size.width - margin) / values.length;
+              final comparing = previous.isNotEmpty;
+              final barWidth = slot * (comparing ? 0.4 : 0.7);
+              void bar(double x, double value, Color colour) {
+                final h = (height - 8) * value / top;
+                canvas.drawRect(
+                    Rect.fromLTWH(x, height - h, barWidth, h), Paint()..color = colour);
+              }
+
+              for (var i = 0; i < values.length; i++) {
+                final left = margin + slot * i + slot * (comparing ? 0.1 : 0.15);
+                if (comparing && i < previous.length) {
+                  bar(left, previous[i], _previousColour);
+                }
+                bar(comparing ? left + barWidth : left, values[i],
+                    selected == i ? _selectedColour : _barColour);
+                _text(canvas, labels[i], margin + slot * (i + 0.5), height + 6,
+                    centre: true);
+              }
+            }
+
+            @override
+            bool shouldRepaint(_ChartPainter oldDelegate) => true;
+          }
+          """)
+
+          # ---- Padlock: read-only lock and door status on the dashboard ----
+          write(LIB + 'lock_status.dart', r"""import 'package:carwingsflutter/session.dart';
+          import 'package:dartnissanconnect/src/util/my_nissan_settings.dart';
+          import 'package:flutter/material.dart';
+          import 'package:intl/intl.dart' show DateFormat;
+
+          /// Shows whether the car is locked and shut. It only reads; it never
+          /// sends a lock or unlock command.
+          class LockStatusBar extends StatefulWidget {
+            LockStatusBar(this.session);
+
+            final Session session;
+
+            @override
+            State<LockStatusBar> createState() => _LockStatusBarState();
+          }
+
+          class _LockStatusBarState extends State<LockStatusBar>
+              with WidgetsBindingObserver {
+            Map? _data;
+            bool _loading = true;
+
+            @override
+            void initState() {
+              super.initState();
+              WidgetsBinding.instance.addObserver(this);
+              _load();
+            }
+
+            @override
+            void dispose() {
+              WidgetsBinding.instance.removeObserver(this);
+              super.dispose();
+            }
+
+            @override
+            void didChangeAppLifecycleState(AppLifecycleState state) {
+              if (state == AppLifecycleState.resumed) _load();
+            }
+
+            Future<void> _load() async {
+              if (mounted) setState(() => _loading = true);
+              Map? data;
+              try {
+                final vehicle = widget.session.nissanConnect.vehicle;
+                final response = await vehicle.session.requestWithRetry(
+                  endpoint:
+                      '${MyNissanSettings.eu.carAdapterBaseUrl}/v1/cars/${vehicle.vin}/lock-status',
+                  method: 'GET',
+                );
+                data = response.body['data']['attributes'] as Map;
+              } catch (_) {
+                data = null;
+              }
+              if (mounted) {
+                setState(() {
+                  _data = data;
+                  _loading = false;
+                });
+              }
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              const doors = {
+                'doorStatusFrontLeft': 'Front left door',
+                'doorStatusFrontRight': 'Front right door',
+                'doorStatusRearLeft': 'Rear left door',
+                'doorStatusRearRight': 'Rear right door',
+                'hatchStatus': 'Boot',
+              };
+              final data = _data;
+              final lock = data?['lockStatus'];
+              final open = [
+                for (final door in doors.entries)
+                  if (data?[door.key] == 'open') door.value
+              ];
+              final allShut = doors.keys.every((key) => data?[key] == 'closed');
+
+              var icon = Icons.help_outline;
+              var colour = Colors.grey;
+              var title = 'Lock status unknown';
+              if (lock == 'locked') {
+                icon = Icons.lock;
+                colour = Colors.green;
+                title = 'Locked';
+              } else if (lock == 'unlocked') {
+                icon = Icons.lock_open;
+                colour = Colors.red;
+                title = 'Unlocked';
+              }
+
+              final detail = open.isNotEmpty
+                  ? 'OPEN: ${open.join(', ')}'
+                  : allShut
+                      ? 'Doors and boot closed'
+                      : 'Door status unknown';
+              final updated = DateTime.tryParse('${data?['lastUpdateTime']}');
+
+              return Card(
+                margin: const EdgeInsets.fromLTRB(8.0, 0.0, 8.0, 8.0),
+                child: ListTile(
+                  leading: Icon(icon, color: colour, size: 36.0),
+                  title: Text(title),
+                  subtitle: Text(
+                    detail,
+                    style: open.isNotEmpty
+                        ? TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)
+                        : null,
+                  ),
+                  trailing: _loading
+                      ? SizedBox(
+                          width: 20, height: 20, child: CircularProgressIndicator())
+                      : Text(updated == null
+                          ? ''
+                          : DateFormat('EEE H:mm').format(updated.toLocal())),
+                  onTap: _load,
+                ),
+              );
+            }
+          }
+          """)
+
+          sub(main, "import 'package:carwingsflutter/app_logo.dart';", """import 'package:carwingsflutter/app_logo.dart';
+          import 'package:carwingsflutter/nissanconnect/charts_page.dart';
+          import 'package:carwingsflutter/nissanconnect/lock_status.dart';""")
+          sub(main, """          IconButton(
+                      icon: Icon(Icons.format_list_numbered),""", """          if (widget.session.getAPIType() == API_TYPE.NISSANCONNECT)
+                      IconButton(
+                        icon: Icon(Icons.bar_chart),
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (context) => ChartsPage(widget.session),
+                          ),
+                        ),
+                      ),
+                    IconButton(
+                      icon: Icon(Icons.format_list_numbered),""")
+          sub(main, "                    WidgetAPIChooser.statisticsDailyCard(widget.session),", """                    if (widget.session.getAPIType() == API_TYPE.NISSANCONNECT)
+                                LockStatusBar(widget.session),
+                              WidgetAPIChooser.statisticsDailyCard(widget.session),""")
+
+          # ---- Sign-in screen logo and greeting ----
+          login = 'lib/login_page.dart'
+          sub(login, "import 'package:flutter/material.dart';",
+              "import 'package:carwingsflutter/app_logo.dart';\nimport 'package:flutter/material.dart';")
+          cut(login, "                child: ImageIcon(\n                  AssetImage('images/car-leaf.png'),",
+              '                onLongPress: _openPreferencesPage,',
+              '                child: const AppLogo(),\n')
+          sub(login, "'My Leaf greets you welcome!'", "'MTC Leaf welcomes you'")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
