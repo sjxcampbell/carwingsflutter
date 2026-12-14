@@ -736,6 +736,226 @@ jobs:
               });
           """)
 
+          # ---- Fixed units (miles, mi/kWh); unused options always off ----
+          sub('lib/preferences_manager.dart', """    return data != null
+                  ? GeneralSettings.fromJson(json.decode(data))
+                  : GeneralSettings();
+          """, """    final settings = data != null
+                  ? GeneralSettings.fromJson(json.decode(data))
+                  : GeneralSettings();
+              return settings
+                ..useMiles = true
+                ..useMileagePerKWh = true
+                ..showCO2 = false
+                ..use12thBarNotation = false
+                ..timeZoneOverride = false
+                ..keepAlive = false;
+          """)
+
+          # ---- Celsius only on the climate screen ----
+          climate = LIB + 'climate_control_page.dart'
+          sub(climate, '°C / ${_toFahrenheit(_sliderDesiredCabinTemperature.floor())}°F', '°C')
+          sub(climate, '°C / ${_toFahrenheit(_cabinTemperature!.floor())}°F', '°C')
+
+          # ---- Preferences: colour, car name, reminder and About only ----
+          cut(prefs, "      ListTile(\n        title: Text('Show statistics in miles'),",
+              '      if (widget.session.isWorld()) CarNameTile(),', '')
+          cut(prefs, '      ListTile(\n        leading: Icon(Icons.info),\n        title: Text("Debug log"),',
+              '      ListTile(\n        leading: Icon(Icons.info),\n        title: Text("About"),', '')
+
+          # ---- Side menu: app logo, no radio button when there is one car ----
+          write('lib/app_logo.dart', r"""import 'package:flutter/material.dart';
+
+          /// The app icon, drawn to match the launcher icon
+          class AppLogo extends StatelessWidget {
+            const AppLogo({this.size = 110});
+
+            final double size;
+
+            @override
+            Widget build(BuildContext context) =>
+                CustomPaint(size: Size(size, size), painter: _LogoPainter());
+          }
+
+          class _LogoPainter extends CustomPainter {
+            @override
+            void paint(Canvas canvas, Size size) {
+              // Same coordinates as the icon: the visible part runs from 18 to 90
+              canvas.scale(size.width / 72);
+              canvas.translate(-18, -18);
+              final dark = Paint()..color = const Color(0xFF0F4C5C);
+              final green = Paint()..color = const Color(0xFFA7E05B);
+
+              canvas.drawCircle(const Offset(54, 54), 36, dark);
+              canvas.drawPath(
+                  Path()
+                    ..moveTo(79, 29)
+                    ..cubicTo(50, 27, 30, 42, 30, 63)
+                    ..cubicTo(30, 72, 37, 79, 46, 79)
+                    ..cubicTo(69, 79, 81, 58, 79, 29)
+                    ..close(),
+                  green);
+              canvas.drawPath(
+                  Path()
+                    ..moveTo(28, 79)
+                    ..lineTo(37, 69)
+                    ..lineTo(40, 72)
+                    ..lineTo(31, 82)
+                    ..close(),
+                  green);
+              canvas.drawPath(
+                  Path()
+                    ..moveTo(61, 38)
+                    ..lineTo(45, 59)
+                    ..lineTo(54, 59)
+                    ..lineTo(49, 73)
+                    ..lineTo(67, 51)
+                    ..lineTo(57, 51)
+                    ..close(),
+                  dark);
+            }
+
+            @override
+            bool shouldRepaint(_LogoPainter oldDelegate) => false;
+          }
+          """)
+
+          sub(main, "import 'package:carwingsflutter/session.dart';",
+              "import 'package:carwingsflutter/app_logo.dart';\nimport 'package:carwingsflutter/session.dart';")
+          cut(main, "              child: ImageIcon(\n                AssetImage('images/car-leaf.png'),",
+              '            ),\n          ),\n          _buildVehicleListTiles(context),',
+              '              child: const AppLogo(),\n')
+          sub(main, """          trailing: Radio(
+                      value: vehicle.nickname,
+                      groupValue: _selectedVehicleValue,
+                      onChanged: _handleVehicleChange,
+                    ),
+          """, """          trailing: vehicles.length == 1
+                        ? null
+                        : Radio(
+                            value: vehicle.nickname,
+                            groupValue: _selectedVehicleValue,
+                            onChanged: _handleVehicleChange,
+                          ),
+          """)
+
+          # ---- Thinner charge ring: red below 20%, amber 20-39%, green 40%+ ----
+          battery_page = LIB + 'battery_latest.dart'
+          sub(battery_page, """  _withValues(
+              DateTime? date,""", """  Color _ringColour(String batteryPercentage) {
+              final level =
+                  double.tryParse(batteryPercentage.replaceAll('%', '').trim()) ?? 0;
+              if (level < 20) return const Color(0xFFFF5252);
+              if (level < 40) return const Color(0xFFFFC107);
+              return const Color(0xFF66E070);
+            }
+
+            _withValues(
+              DateTime? date,""")
+          sub(battery_page, "                  startAngle: 90,\n", """                  startAngle: 90,
+                            customWidths: CustomSliderWidths(
+                              trackWidth: 2,
+                              progressBarWidth: 7,
+                              handlerSize: 2,
+                            ),
+          """)
+          sub(battery_page, "progressBarColors: [Colors.white, Colors.white],", """progressBarColors: [
+                                _ringColour(batteryPercentage),
+                                _ringColour(batteryPercentage),
+                              ],""")
+
+          # ---- Fan icon for the climate button (Material Symbols "mode_fan", Apache 2.0) ----
+          import base64
+          with open('images/aircondition.png', 'wb') as f:
+              f.write(base64.b64decode(
+              'iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAQAAAD41aSMAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6'
+              'UTwAAAACYktHRAD/h4/MvwAAEDxJREFUeNrtnXl8VcUVx78vhLAkJETWAFaFlJZNFAtFi6UogiCWDzUVi1ap8lFbGoQuSmnrjuJS'
+              'rdZa2/pxq7YUhIILrSIWEQVEpQUhQLAULBBWkwAGCcntH+F9IJAzM/feeZkbuL/z33tvzsz5zX1zZznnDMSIESNGjBgxYsSIESNG'
+              'jBgxYsSIESNGjBgxTnQkXDcgJDrRna60oyNtyaMlGWQCuUApB/kfm1jFMhZT7rqhJxba8G0e411K8YzkAC9xGWmum30ioB+/YiXV'
+              'hsTXlvV823XzGzLyuYPiQMQfLfNo49qQhog+zKAqNPk1soners1pWDiTf1iiPim74i4wRQseotIy/R4eJXRybVpDwBD+lwLya2Qp'
+              'Ga7NizYS3MKhlNHv4XGnaxOjjCzmpJR8D49Kerg2M6poybspp9/D41XXhkYTuSyrF/o9PPq6NjZ6e0HZLAowSSyliDWsZS0llFNO'
+              'OZXk0oH+jGSowsbnuMa1wdFCus85/xaeZxz5Sp3nKNbP5TR1bXK08HtD4qtYzE18yVBrK9aLmoa7NjlKGGNAfTXvMNH3MqqPuJFx'
+              'j2ujo4PTtZvLn/IApwfUPkPQ+XfXZkcHbyrJr+BWskJoLxD0rndtdlQwSkn/m3QJqf8L4r8qBpCheE16PE566BqaCrorXZseDVyn'
+              'oP8OKzXkCtr3uzY9GvhApP+vlpaKPQT9W12bHgUMEOlfb22hNEKoYaVr46PgKXCV+M0EDliqY6TweZFr46OATcLTOd9aDU3YKdRx'
+              'm2vj3aOnOAAVWKvjZrGOC12b7x43CNTstHZo2J8DQh17aeLafPfvAOlcahEHregfwnyR5tf53LX57rFAeDp/bEV7IZ8r1hiXuDY+'
+              'CpDWwINCa87hReUGx2YauTY+CigR6PlySL29+FhJv8cPXZseDXwm0JMTSus57NLQ/3HsGVSDgwJBjUPo/DplGvqr47OwJHYIFLUK'
+              'rPE89mvo93jItdnRgfQSDvoOOJ3tWvoXxcPPEbwjkBQsmCKbVVr6F9PCtdFH4H4hJu1HfiWQtmfpqfnFfIax17XRUcKNwnO6OoCu'
+              'q7Wv3mnx3P9Y9BPpyvepKY89Svp3MNS1sVFEOp8KhP3Ip6a5SvoX0sG1qVHFLIGyJb60DFHSP93Cwf4Ji+vFEdt8EEoozpU9nolH'
+              'fhXyRMfBW411XKGgf04E5noRxyKBunWG5dMUfkVrQ+4qnRSYINLXz6j8CLF8Bd1dG9cQ0EEMyHvEqPw8sQPucm1aQ8EbAoHbDWYv'
+              'XcR3yGYyXRvWUPA98Rkepi07TSz7Xddm6RHG8a8ZgxnA2XTmFFpSwV52UcRq3mGR78PubEpoVuc3Lygct2pQLExXN5MfwPm2PQPo'
+              'SXe+TAtyyOYge9nHbjbyEav5gE0hGLOIvjzHXvHJ288cLvU595ZCKPZphhHZr2iSr/obM4RHWa1cznl4rGKq4dQgZehlGEr3CYU+'
+              'zrVGinquVJb7hVDqc3INa27EMJ5mt5FNSVlOgZvVRQZTfaXPKGaEsWaJgnnKcsuFUi8Z1dqd+9jii/ojst7YNmvoxHu+m1nNw4bn'
+              'T08IGippJ5bJEh8H3ZvjFMZbCAl/gdb1R39v0YVEJ2+TbaD/fLH8BLHMN8RubyuWSWcEM0V3Rb+yna/VD/1n+Rwla8u7Bl2Q4L9C'
+              '6WVimcni8FA3evIg2yxRn5SK+shF15bNIZv5hsGs6B6xdFehhJRV5ZnjftmKQt63TH1SqihMdQf83UIz9dsCPcSytSPFshjK3bzE'
+              'RvH3k4/6dWO+ySylj6iNLrg8lfSPttRI/ZHgv4SyxYeXjPn8hEUG87Axh/X15iEDNxUbUsH5qaK/kYV0kTVSopjP1OCnYtlhjPcx'
+              'hAyjDTexol6oT8quVB16Flhs5HzN0qyTpfSU5aLLYyplXmrS/7ysqHI39zKI9mTQmt6MY552rP2LZgX5pmVSgnTebH7AQPLIAdrQ'
+              'g4uYwstGiZLH2ac/RzFjnlXH5LIdv9ak23tKucV8XQDKbMluHmOQ+B9txpUs1Ggosz8MDRcre0X8w31DdDWpkdcUx4QtqXBA/efM'
+              'YZTRin2EMq2Cxx9td8CdQkWfKdaaMEAzFBUpXA9fDEFkEHmPQl8bCk15XqHtkNY50idmCxU9qylXqDG7kjuFJ25UCDL9ySfcS7cA'
+              'nCS4VaF1XgCNCnwoVDNGW/LPWgI2cX0d6+OMUJseZlLBDC4N5az1a4X2/jY7QNqA0z85OWwwoGI13z/ujfCHFFJfxQKuCZX8qQaN'
+              'FLsDM212QLlQiUkES09tpFaNfMZzFBx1gDIwReQXMYUvWGPmVPFM8BBftNcB0pTS7KyrrzZa6+hmL+VXjKWPYk8oKWu5jwvoTCaZ'
+              'dOZC7mOttsyl9kg5jB+Ldf3GXiXSitJ0/DzfIGLLnxQzuo4JcIIrNEPevdY7oKm4z7THXkZS6W9m7nFzbuCDnLrkr4L3BEBz8Wjf'
+              'w6MsBV5Ct4u1XWGrCmkUNz3yBjiNlZbov1+z25LgfkVp+1vG7cSd2ddsVSFdouAvg2cLMQrA39Ov3+xKKP4FM6x3AMwX6joUItC2'
+              'FqSAf/+Zx68KOb8vVgw+R6O5+C7Yl4L0NNeL7b3aTgVS4EOQTCN5mjAitYw2ruc7oo4B1jugtTgIvWinglcE9d8PqO+igCezRT72'
+              '2hOsE7RMNtZhjteFuvaabO7pvbtKhM/9xjAmMZ++jA6QMvglPOPfym5Z5wVstQrSujeLPvrC9d8B4DGDblzCPKp9lPI3q5B+fUbg'
+              'Vst4XfzGisfQeOEPttmC7s7co9ldPyKdfWnuImjZbYOS4/AfobbZNpTL4Z9tLWgH6MEUlmk9HfwtorIELdXMYTIDLS/JnhJq22JD'
+              'eUeREruuqZkMZLLi+io7HZCUSt7j59aOTuQUCS1tqJeOFx+22gFJSFsfdoagY6WYe0OnxpeT43uca4MSKaHMqpR0gJRH9wJfWgb7'
+              'mOBW8SrDQ3r7S5l5r9UVNKl2hfB5j5TMKbYJn/tLtOHn12kM51WK6txjNcVa4XPtXNGkAxYKnydS4g8pdfdIH/Skicm6ZXRlOsu5'
+              'KGCrpSTg7W1Q0lq8QnyFBe3HQt5bMd/gNbmPSZK55AVo9SRBm6UD+n+LzbUfria/PjfQ3EhDpjZjqFp2a6NrjofkPWXpEX1QbOwz'
+              'FrQfCznvyQyj7eiZoeivkVk+88pJaacsBbX2FRtaQUfrHTBZQYz+QOYBC/R7eKzkNB9t/pKgZbstUtaJDX3Uege0Ej0xPDxmKgYi'
+              'tc+aX9nJ143bnCfoKLNFinz2WWHR0SOJ+5XEbOA7dfwP0hijGftLfLu+7zcOumguaLCWHr+LwuN5lvUOGKmlZh0PMJh8Mskkn8E8'
+              'oN3UK6UNOQzldv7pI9K5zDB9ZoZQ3uI9ZdMVzbS3K9SV263F4xz7LB5xwM1lDNMNvbB3Ge0YtUv1EARni6sBj+2cGlp/Oyak+C7t'
+              '8cfUmMtNrDEot8Eg51YvoayV/dAkVJGSSw0PzOtCJlcyz1cChGBSV7RxgtEGJxJ6X88bfNQZGL2UJC0IsMeezjCeZ1/KqU9K3VdA'
+              'N2aSeItBUnSXPUjb6NNtdoBqQebh8Y6vNUE/HrHqMWcid4ut6aZxFTiofM/1EYfnn9ntgCw+UTZzB98y0JLPbYp1RSplo2IZ10wT'
+              'mVMh3mvWgSKxlPlKwhCDNQF4HosZKiQlaEQ/JrPECfVJGaiwLY1HNaWfrSOUaZSY4cKj1J6L7hH8zMDMrTzOWHqTR1Oa0ZELmchc'
+              'ozDPVMuTStsSPK0pX8HTDOF0GtOGc7mZjzQdlgIk+JtzGoNLqWa2ls5rFmuz74cHQBbv1itpFcxkFH2Mf/8xP+US8Vudg2Nba+ls'
+              'FhryGQAtlamy7ckhXmfs4WXQeQa/38ETXEAakBDX069orRtqJV3CoYB3gBiidcoTYbzHxFpnU3J64xKW8gKFnFXr5X+H8OtKbcIQ'
+              'mGqh/fenkn6AFoa5E/3LOm6rI8jtT8Kv5wjt6yrqn6i1LV2bkkAnC0Ldg2aIdOvhpFt5WIw7kHz+bxHbJ+0sfWBgW7hB9n1OST39'
+              'NbjKRxSkSkp5isGKpGZfFEvKM3t50OqBHq0CD7JvGqUotIYzQv5dDzCby7QLFonMSsX5mBy/Nc3Iskz+4tuaaqa5uCylIJAfQhUL'
+              'uNbQe1J63yxVlpLS2n9i7Ad3o6+wqvX2tx5M0YQbNavC2tS/RaGPzDp54rM8RVnuSrEF5nfJt+I32r1SD48dTHJ/QfoF/JGtymZ+'
+              'ykzG+fYXk7c/1PdjZIpb3f7caVopNx2qWcK4oOch9nOcJTibr9KL7nQim2w8yiijhI/4Nyv4kCrfGtNYJ/hYrhd2+I/geSH19z7a'
+              's99nO87gYs7iTDqSQzZllLORNSxhgd1zr+hBHkju0ZYdJpb17/12kqKxuAKoMvDOThcPff7h2rCGgh+Jz7B+VwfgEaH0ofhqQxN0'
+              'U8xALjbSIF8WOsGo/EmN5orVaJHxXF46/nzLtXlRR5oywUeBsZ7bxHdIPAgpkOC3CvqX+5hA54s+C0HTLZwEaMSTygXdYF/aJEeA'
+              'Ba7NjCraiQkwamSuT31SAFElbVybGkUM1Ths7fYdxXWGqMvEj+mkQiNu157I6lPGHg9pNjXVtcHRQkv+qSE/aFJUaSYUr4ePQg5L'
+              'tfSvDnjadLGgb41ro6ODpgb0lwQOhzpN0LjVtdnRwRNa+veHSIqdLeiscG12VHC5lv7SUI5+6YLWg64NjwaaiTlSkrKHr4aqIUfQ'
+              '+6lr06OBKRr6i40cSVSQMvqc4GdZZmjCDiX9Myz42Uix/itdG+/kUuJjUKDYEDhIIZdTHrqOs4TP/afPtAwHTkTHQc4qVcowjeeP'
+              'Kc4RPl/n2nj3yBZvKKjyuecpI02MbUvpFZwNA/KdSU9a0F6DQWIX1+N92FHFNJEcexnppKCq5a6NjwKkmyoXWatBjq35pWvjowAp'
+              'UcB4C7oBmol3FB+ik2vjowAp4+Y5FnSjSCvs/1ztBIV0V6uNw8KE+Ibx8Bjk2vRoQJqEhr/rrrFyhzU+ijkMKTO1weUHSnRTRnlV'
+              'iWvjkw5SyqQweUZOYZomqMLiTXcNHdIdNcUBt0k6M1WblWKdYQrYkwJ3ijTpkiQdi6aMYYEisVpSKu1eN9vQId/Qsd/4PZDFN/kd'
+              'e7TU10jskFgLGYr750s1WdCb0I8pLBRnUnXJI64Nrg37MWL+8STXKb5dxnTeZgt7SCebFmSTS3u6040edFaEdteNORQEiFI7wdHT'
+              'YNy2I6+4DySNJl6uF/pn10cCjYaJ7vWQNfThSJz+RRZ3pJT8Csa6NjDqyEhh2uIV8baDCTqlJI3rPn4SDz2m6C1enx5MKnnW573f'
+              'Jz3OVCRB9ScHeCIlt5yd8Ggjbs6ZywdMNEjMF0PEZQEzS1eyhLtCe5HGANIYxVzDGy48tvMGDzLC58VTEUEU9oIktOBr9Kcnp3Eq'
+              'GeRSTRlQisdOtrONErZRzCp2um5ojBgxYsSIESNGjBgxYsSIESNGjBgxYsSIESOGCv8HampljNAbToIAAAAASUVORK5CYII='
+              ))
+
+          # ---- Daily trip cards: two rows of figures, all the same size ----
+          trips = LIB + 'trip_detail_list.dart'
+          cut(trips, "  Widget _figure(", "  Widget _day(", """  Widget _figure(String label, String value) {
+              return Expanded(
+                child: Column(
+                  children: <Widget>[
+                    Text(label, style: TextStyle(fontSize: 12.0, color: Colors.grey)),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(value, style: TextStyle(fontSize: 14.0)),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+          """)
+          sub(trips, """                _figure('Efficiency', efficiency),
+          """, """                _figure(
+                              'Av speed',
+                              _generalSettings.useMiles
+                                  ? trip.travelSpeedAverageMph
+                                  : trip.travelSpeedAverageKmh),
+          """)
+          sub(trips, """                _figure('Net', trip.kWhUsed, bold: true),
+          """, """                _figure('Net', trip.kWhUsed),
+                          _figure('Efficiency', efficiency),
+          """)
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
