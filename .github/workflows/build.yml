@@ -2029,6 +2029,19 @@ jobs:
                       .then((_) => _load()),
           """)
 
+          # ---- Charts: miles, mi/kWh and cost only ----
+          charts = LIB + 'charts_page.dart'
+          sub(charts, "enum Measure { miles, efficiency, net, cost }",
+              "enum Measure { miles, efficiency, cost }")
+          sub(charts, "  Measure.net: 'Net',\n", "")
+          sub(charts, """    case Measure.net:
+                return t.net;
+          """, "")
+
+          # ---- Tyre pressures: psi only ----
+          sub(LIB + 'vehicle_status_page.dart',
+              ". As received: ${raw.map((v) => v?.toStringAsFixed(0) ?? '-').join(', ')}", ".")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
