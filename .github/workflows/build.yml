@@ -2042,6 +2042,88 @@ jobs:
           sub(LIB + 'vehicle_status_page.dart',
               ". As received: ${raw.map((v) => v?.toStringAsFixed(0) ?? '-').join(', ')}", ".")
 
+          # ---- Same compact layout everywhere: dashboard cards and Charts > Days ----
+          sub(LIB + 'net_energy.dart', "String grossKWh(", """String minutesText(int minutes) {
+            if (minutes < 60) return '$minutes min';
+            return '${minutes ~/ 60} h ${minutes % 60} m';
+          }
+
+          Widget statFigure(String label, String value) {
+            return Expanded(
+              child: Column(
+                children: <Widget>[
+                  Text(label, style: TextStyle(fontSize: 12.0, color: Colors.grey)),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(value, style: TextStyle(fontSize: 14.0)),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          String grossKWh(""")
+          sub(LIB + 'net_energy.dart', "import 'package:dartnissanconnect/dartnissanconnect.dart';",
+              "import 'package:dartnissanconnect/dartnissanconnect.dart';\nimport 'package:flutter/material.dart';")
+
+          for card in ('statistics_daily_card.dart', 'statistics_monthly_card.dart'):
+              cut(LIB + card, "              Row(\n                mainAxisAlignment: MainAxisAlignment.spaceBetween,\n                children: <Widget>[\n                  Column(\n                    crossAxisAlignment: CrossAxisAlignment.start,\n                    children: <Widget>[\n                      Text('Driving efficiency')",
+                  "            ],\n          ),\n        ),\n      ),\n    );\n  }\n\n  @override\n  Widget build",
+                  """              Row(children: <Widget>[
+                          statFigure(
+                              'Distance',
+                              _generalSettings.useMiles
+                                  ? travelDistanceMiles
+                                  : travelDistanceKilometers),
+                          statFigure('Trips', tripsNumber),
+                          statFigure('Time', minutesText(travelTime.inMinutes)),
+                          statFigure(
+                              'Av speed',
+                              _generalSettings.useMiles
+                                  ? travelSpeedAverageMph
+                                  : travelSpeedAverageKmh),
+                        ]),
+                        const SizedBox(height: 8.0),
+                        Row(children: <Widget>[
+                          statFigure('Gross', grossKWh(_stats)),
+                          statFigure('Regen', oneDp(_stats?.kWhGained)),
+                          statFigure('Net', oneDp(_stats?.kWhUsed)),
+                          statFigure('Efficiency', milesPerKWh),
+                        ]),
+          """)
+
+          charts = LIB + 'charts_page.dart'
+          sub(charts, "  int trips = 0;\n", "  int trips = 0;\n  int minutes = 0;\n")
+          sub(charts, "    trips += other.trips;\n", "    trips += other.trips;\n    minutes += other.minutes;\n")
+          sub(charts, "      ..trips = number('tripsNumber').toInt();", "      ..trips = number('tripsNumber').toInt()\n      ..minutes = number('duration').toInt();")
+          cut(charts, "              Row(children: [\n                _figure('Distance'", "            ],\n          ],\n        ),\n      ),\n    );\n  }\n\n  Widget _chart()", """              Row(children: [
+                          _figure('Distance', '${t.miles.toStringAsFixed(0)} mi'),
+                          _figure('Trips', '${t.trips}'),
+                          _figure('Time', minutesText(t.minutes)),
+                          _figure(
+                              'Av speed',
+                              t.minutes > 0
+                                  ? '${(t.miles / (t.minutes / 60)).toStringAsFixed(0)} mph'
+                                  : '-'),
+                        ]),
+                        const SizedBox(height: 8.0),
+                        Row(children: [
+                          _figure('Gross', '${t.gross.toStringAsFixed(1)} kWh'),
+                          _figure('Regen', '${t.regen.toStringAsFixed(1)} kWh'),
+                          _figure('Net', '${t.net.toStringAsFixed(1)} kWh'),
+                          _figure(
+                              'Efficiency',
+                              efficiency == null
+                                  ? '-'
+                                  : '${efficiency.toStringAsFixed(1)} mi/kWh'),
+                        ]),
+                        const SizedBox(height: 8.0),
+                        Row(children: [
+                          _figure('Cost', '£${(t.net * _pence / 100).toStringAsFixed(2)}'),
+                        ]),
+          """)
+          sub(charts, "import 'package:carwingsflutter/safe_area_scaffold.dart';", "import 'package:carwingsflutter/nissanconnect/net_energy.dart';\nimport 'package:carwingsflutter/safe_area_scaffold.dart';")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
