@@ -2124,6 +2124,478 @@ jobs:
           """)
           sub(charts, "import 'package:carwingsflutter/safe_area_scaffold.dart';", "import 'package:carwingsflutter/nissanconnect/net_energy.dart';\nimport 'package:carwingsflutter/safe_area_scaffold.dart';")
 
+          # ---- Lock the car from the Vehicle status page (lock only, never unlock) ----
+          vs = LIB + 'vehicle_status_page.dart'
+          sub(vs, "  Future<void> _load() async {", """  Future<void> _lock() async {
+              final sure = await showDialog<bool>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: Text('Lock the car?'),
+                  content: Text('This sends a lock command to the car.'),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: Text('Cancel')),
+                    TextButton(
+                        onPressed: () => Navigator.pop(context, true),
+                        child: Text('Lock')),
+                  ],
+                ),
+              );
+              if (sure != true || !mounted) return;
+              setState(() => _loading = true);
+              var message = 'Lock command sent. Status updated.';
+              try {
+                final sent = await widget.session.nissanConnect.vehicle
+                    .requestLockUnlock(lock: true);
+                if (!sent) message = 'Nissan did not accept the lock command.';
+              } catch (e) {
+                message = 'Lock command failed (${e.runtimeType}).';
+              }
+              await Future.delayed(const Duration(seconds: 12));
+              await _load();
+              if (mounted && _doors?['lockStatus'] != 'locked') {
+                message = '$message The car still reports unlocked; try again shortly.';
+              }
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+              }
+            }
+
+            Future<void> _load() async {""")
+          sub(vs, "                Center(\n                  child: ConstrainedBox(", """                if (lock == 'unlocked')
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8.0),
+                              child: ElevatedButton.icon(
+                                icon: Icon(Icons.lock),
+                                label: Text('Lock the car'),
+                                onPressed: _lock,
+                              ),
+                            ),
+                          Center(
+                            child: ConstrainedBox(""")
+
+          # ---- Tyres: amber below 33 psi (10% under the recommended 37) ----
+          vs = LIB + 'vehicle_status_page.dart'
+          sub(vs, "const _lowPsi = 32.0;", "const _lowPsi = 33.0;")
+          sub(vs, "'Amber is below ${_lowPsi.toStringAsFixed(0)} psi.'",
+              "'Recommended pressure is 37 psi all round. Amber is below ${_lowPsi.toStringAsFixed(0)} psi.'")
+
+          # ---- Car drawing: doors swing open, padlock in the middle, red/green hint ----
+          cut(LIB + 'vehicle_status_page.dart', "    // Doors: hinge point, length, side (-1 left, 1 right)",
+              "    // Tyre pressures, in the order front left, front right, rear left, rear right", """    final lock = doors?['lockStatus'];
+              final unlocked = lock == 'unlocked';
+              const red = Color(0xFFE53935);
+              const green = Color(0xFF43A047);
+
+              // Doors hinge at their front edge: x, y, length, side (-1 left, 1 right)
+              void door(String key, double x, double y, double length, int side) {
+                final state = doors?[key];
+                if (state == 'open') {
+                  canvas.save();
+                  canvas.translate(x, y);
+                  canvas.rotate(side * -1.05); // about 60 degrees out
+                  final panel = RRect.fromRectAndRadius(
+                      Rect.fromLTWH(-4, 0, 8, length), const Radius.circular(3));
+                  canvas.drawRRect(panel, Paint()..color = warning.withOpacity(0.85));
+                  canvas.drawRRect(panel, stroke(warning, 2));
+                  canvas.restore();
+                } else {
+                  canvas.drawLine(
+                      Offset(x, y + 4),
+                      Offset(x, y + length - 4),
+                      stroke(
+                          state == 'closed'
+                              ? (unlocked ? red : textColour)
+                              : Colors.grey,
+                          unlocked && state == 'closed' ? 4 : 6));
+                }
+              }
+
+              door('doorStatusFrontLeft', 108, 188, 88, -1);
+              door('doorStatusFrontRight', 252, 188, 88, 1);
+              door('doorStatusRearLeft', 108, 280, 74, -1);
+              door('doorStatusRearRight', 252, 280, 74, 1);
+
+              // Boot: lifted up and back when open
+              if (doors?['hatchStatus'] == 'open') {
+                final lid = Path()
+                  ..moveTo(135, 452)
+                  ..lineTo(124, 494)
+                  ..lineTo(236, 494)
+                  ..lineTo(225, 452)
+                  ..close();
+                canvas.drawPath(lid, Paint()..color = warning.withOpacity(0.85));
+                canvas.drawPath(lid, stroke(warning, 2));
+              } else {
+                canvas.drawLine(
+                    const Offset(135, 440),
+                    const Offset(225, 440),
+                    stroke(
+                        doors?['hatchStatus'] == 'closed'
+                            ? (unlocked ? red : textColour)
+                            : Colors.grey,
+                        6));
+              }
+              // Bonnet: lifted up and forward when open
+              if (doors?['engineHoodStatus'] == 'open') {
+                final lid = Path()
+                  ..moveTo(132, 60)
+                  ..lineTo(122, 6)
+                  ..lineTo(238, 6)
+                  ..lineTo(228, 60)
+                  ..close();
+                canvas.drawPath(lid, Paint()..color = warning.withOpacity(0.85));
+                canvas.drawPath(lid, stroke(warning, 2));
+              }
+
+              // Padlock in the middle of the roof
+              final icon = lock == 'locked'
+                  ? Icons.lock
+                  : unlocked
+                      ? Icons.lock_open
+                      : Icons.help_outline;
+              final padlock = TextPainter(
+                text: TextSpan(
+                  text: String.fromCharCode(icon.codePoint),
+                  style: TextStyle(
+                    fontFamily: icon.fontFamily,
+                    fontSize: 38.0,
+                    color: lock == 'locked'
+                        ? green
+                        : unlocked
+                            ? red
+                            : Colors.grey,
+                  ),
+                ),
+                textDirection: TextDirection.ltr,
+              )..layout();
+              padlock.paint(canvas, Offset(180 - padlock.width / 2, 275 - padlock.height / 2));
+
+          """)
+
+          # ---- Recommended tyre pressure in Preferences; amber at 90% of it ----
+          write(LIB + 'tyre_pressure.dart', r"""import 'package:flutter/material.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          class TyrePressure {
+            static const _key = 'recommendedPsi';
+            static const defaultPsi = 37.0;
+
+            static Future<double> get() async {
+              final preferences = await SharedPreferences.getInstance();
+              return preferences.getDouble(_key) ?? defaultPsi;
+            }
+
+            static Future<void> set(double psi) async {
+              final preferences = await SharedPreferences.getInstance();
+              await preferences.setDouble(_key, psi);
+            }
+          }
+
+          String psiText(double psi) =>
+              psi % 1 == 0 ? psi.toInt().toString() : psi.toStringAsFixed(1);
+
+          class TyrePressureTile extends StatefulWidget {
+            @override
+            State<TyrePressureTile> createState() => _TyrePressureTileState();
+          }
+
+          class _TyrePressureTileState extends State<TyrePressureTile> {
+            double _psi = TyrePressure.defaultPsi;
+
+            @override
+            void initState() {
+              super.initState();
+              _load();
+            }
+
+            Future<void> _load() async {
+              final psi = await TyrePressure.get();
+              if (mounted) setState(() => _psi = psi);
+            }
+
+            Future<void> _edit() async {
+              final controller = TextEditingController(text: psiText(_psi));
+              final psi = await showDialog<double>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: Text('Recommended tyre pressure (psi)'),
+                  content: TextField(
+                    controller: controller,
+                    autofocus: true,
+                    keyboardType: TextInputType.numberWithOptions(decimal: true),
+                  ),
+                  actions: <Widget>[
+                    TextButton(
+                        onPressed: () => Navigator.pop(context), child: Text('Cancel')),
+                    TextButton(
+                        onPressed: () =>
+                            Navigator.pop(context, double.tryParse(controller.text)),
+                        child: Text('Save')),
+                  ],
+                ),
+              );
+              if (psi == null || psi < 10 || psi > 80) return;
+              await TyrePressure.set(psi);
+              await _load();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return ListTile(
+                leading: Icon(Icons.tire_repair),
+                title: Text('Recommended tyre pressure'),
+                subtitle: Text(
+                    '${psiText(_psi)} psi, all round. Warns below ${psiText(_psi * 0.9)} psi (90%)'),
+                onTap: _edit,
+              );
+            }
+          }
+          """)
+          prefs_page = 'lib/preferences_page.dart'
+          sub(prefs_page, "import 'package:carwingsflutter/nissanconnect/car_name.dart';",
+              "import 'package:carwingsflutter/nissanconnect/car_name.dart';\nimport 'package:carwingsflutter/nissanconnect/tyre_pressure.dart';")
+          sub(prefs_page, "      if (widget.session.isWorld()) CarNameTile(),\n",
+              "      if (widget.session.isWorld()) CarNameTile(),\n      if (widget.session.isWorld()) TyrePressureTile(),\n")
+
+          vs = LIB + 'vehicle_status_page.dart'
+          sub(vs, "const _lowPsi = 33.0;\n", "")
+          sub(vs, "import 'package:carwingsflutter/safe_area_scaffold.dart';",
+              "import 'package:carwingsflutter/nissanconnect/tyre_pressure.dart';\nimport 'package:carwingsflutter/safe_area_scaffold.dart';")
+          sub(vs, "  bool _loading = true;\n", "  bool _loading = true;\n  double _recommended = TyrePressure.defaultPsi;\n")
+          sub(vs, "    setState(() => _loading = true);\n    Map? doors;", "    final recommended = await TyrePressure.get();\n    if (mounted) setState(() => _loading = true);\n    Map? doors;")
+          sub(vs, "      _doors = doors;\n", "      _recommended = recommended;\n      _doors = doors;\n")
+          sub(vs, "'Recommended pressure is 37 psi all round. Amber is below ${_lowPsi.toStringAsFixed(0)} psi.'",
+              "'Recommended pressure is ${psiText(_recommended)} psi all round. Amber is below ${psiText(_recommended * 0.9)} psi.'")
+          sub(vs, "                          [for (final wheel in _wheels) _psi(wheel)],\n", "                          [for (final wheel in _wheels) _psi(wheel)],\n                          _recommended * 0.9,\n")
+          sub(vs, "  _CarPainter(this.doors, this.psi, this.textColour);", "  _CarPainter(this.doors, this.psi, this.lowPsi, this.textColour);")
+          sub(vs, "  final List<double?> psi;\n", "  final List<double?> psi;\n  final double lowPsi;\n")
+          sub(vs, "value < _lowPsi ? warning", "value < lowPsi ? warning")
+
+          # ---- Low tyre pressure notification (reads Nissan's stored figures, never wakes the car) ----
+          lc = LIB + 'low_charge.dart'
+          sub(lc, "  static Future<void> notify(String title, String body) async {",
+              "  static Future<void> notify(String title, String body,\n      {int id = 1,\n      String channel = 'low_charge',\n      String channelName = 'Low charge reminder'}) async {")
+          sub(lc, "      1,\n      title,", "      id,\n      title,")
+          sub(lc, "        android: AndroidNotificationDetails(\n          'low_charge',\n          'Low charge reminder',",
+              "        android: AndroidNotificationDetails(\n          channel,\n          channelName,")
+
+          tp = LIB + 'tyre_pressure.dart'
+          sub(tp, "import 'package:flutter/material.dart';", """import 'package:carwingsflutter/background_service.dart';
+          import 'package:carwingsflutter/nissanconnect/low_charge.dart';
+          import 'package:dartnissanconnect/dartnissanconnect.dart';
+          import 'package:dartnissanconnect/src/util/my_nissan_settings.dart';
+          import 'package:flutter/material.dart';""")
+          tp_text = open(tp).read() if False else None
+          sub(tp, "String psiText(double psi) =>", r"""/// Works out the unit from the size of the number
+          double? toPsi(dynamic value) {
+            if (value is Map) value = value['value'];
+            if (value is! num || value <= 0) return null;
+            if (value >= 1000) return value / 68.9476; // millibar
+            if (value >= 100) return value / 6.89476; // kPa
+            if (value >= 10) return value.toDouble(); // psi
+            return value * 14.5038; // bar
+          }
+
+          class TyreAlert {
+            static const _enabled = 'tyreAlertEnabled';
+            static const _notified = 'tyreAlertNotified';
+
+            static Future<SharedPreferences> _prefs() async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.reload();
+              return prefs;
+            }
+
+            static Future<bool> isEnabled() async =>
+                (await _prefs()).getBool(_enabled) ?? false;
+
+            static Future<void> setEnabled(bool value) async {
+              final prefs = await _prefs();
+              await prefs.setBool(_enabled, value);
+              await prefs.remove(_notified);
+            }
+
+            /// Reads the pressures Nissan already holds; it does not ask the car for new ones
+            static Future<void> check(List<NissanConnectVehicle> vehicles) async {
+              if (vehicles.isEmpty || !await isEnabled()) return;
+              final vehicle = vehicles.first;
+              final response = await vehicle.session.requestWithRetry(
+                endpoint:
+                    '${MyNissanSettings.eu.carAdapterBaseUrl}/v1/cars/${vehicle.vin}/pressure',
+                method: 'GET',
+              );
+              if (response.statusCode >= 400) return;
+              final data = response.body['data']['attributes'] as Map;
+              final recommended = await TyrePressure.get();
+              final limit = recommended * 0.9;
+              const names = {
+                'fl': 'Front left',
+                'fr': 'Front right',
+                'rl': 'Rear left',
+                'rr': 'Rear right',
+              };
+              final low = <String>[];
+              var recovered = true;
+              var anyReading = false;
+              for (final wheel in names.entries) {
+                final psi = toPsi(data['${wheel.key}Pressure']);
+                if (psi == null) continue;
+                anyReading = true;
+                if (psi < limit) low.add('${wheel.value} ${psi.toStringAsFixed(0)} psi');
+                // Needs to be a little above the limit before it can warn again
+                if (psi < limit + 1) recovered = false;
+              }
+              if (!anyReading) return;
+              final prefs = await _prefs();
+              if (low.isEmpty) {
+                if (recovered) await prefs.remove(_notified);
+              } else if (!(prefs.getBool(_notified) ?? false)) {
+                await LowCharge.notify('Low tyre pressure',
+                    '${low.join(', ')}. Recommended is ${psiText(recommended)} psi.',
+                    id: 2, channel: 'tyre_pressure', channelName: 'Tyre pressure alert');
+                await prefs.setBool(_notified, true);
+              }
+            }
+          }
+
+          class TyreAlertTile extends StatefulWidget {
+            @override
+            State<TyreAlertTile> createState() => _TyreAlertTileState();
+          }
+
+          class _TyreAlertTileState extends State<TyreAlertTile> {
+            bool _on = false;
+
+            @override
+            void initState() {
+              super.initState();
+              TyreAlert.isEnabled().then((on) {
+                if (mounted) setState(() => _on = on);
+              });
+            }
+
+            Future<void> _toggle(bool value) async {
+              setState(() => _on = value);
+              if (value) await LowCharge.requestPermission();
+              await TyreAlert.setEnabled(value);
+              await BackgroundService.sync();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Column(
+                children: <Widget>[
+                  SwitchListTile(
+                    title: Text('Low tyre pressure alert'),
+                    subtitle: Text('Notifies once if any tyre falls below 90%'),
+                    value: _on,
+                    onChanged: _toggle,
+                  ),
+                  if (_on)
+                    TextButton(
+                      onPressed: () => LowCharge.notify(
+                          'Test alert', 'Notifications are working.',
+                          id: 2,
+                          channel: 'tyre_pressure',
+                          channelName: 'Tyre pressure alert'),
+                      child: Text('Send test notification'),
+                    ),
+                ],
+              );
+            }
+          }
+
+          String psiText(double psi) =>""")
+
+          # the status page can share the conversion
+          vs = LIB + 'vehicle_status_page.dart'
+          cut(vs, "  /// Works out the unit from the size of the number", "  @override\n  Widget build(BuildContext context) {",
+              "  double? _psi(String wheel) => toPsi(_tyres?['${wheel}Pressure']);\n\n")
+
+          sub('lib/preferences_page.dart', "      if (widget.session.isWorld()) TyrePressureTile(),\n",
+              "      if (widget.session.isWorld()) TyrePressureTile(),\n      if (widget.session.isWorld()) TyreAlertTile(),\n")
+
+          bg = 'lib/background_service.dart'
+          sub(bg, "import 'package:carwingsflutter/nissanconnect/low_charge.dart';",
+              "import 'package:carwingsflutter/nissanconnect/low_charge.dart';\nimport 'package:carwingsflutter/nissanconnect/tyre_pressure.dart';")
+          sub(bg, "      await LowCharge.check(nissanConnect.vehicles);\n",
+              "      await LowCharge.check(nissanConnect.vehicles);\n      try {\n        await TyreAlert.check(nissanConnect.vehicles);\n      } catch (_) {}\n")
+          sub(bg, "    final reminder = await LowCharge.isEnabled();\n",
+              "    final reminder =\n        await LowCharge.isEnabled() || await TyreAlert.isEnabled();\n")
+
+          sub(lc, "      const NotificationDetails(\n        android: AndroidNotificationDetails(\n          channel,",
+              "      NotificationDetails(\n        android: AndroidNotificationDetails(\n          channel,")
+
+          # ---- Tyre check once a day (separate from the 30-minute charge check) ----
+          bg = 'lib/background_service.dart'
+          sub(bg, "      if (inputData[BackgroundService.keepAlive] == true) {",
+              "      if (task == 'tyreJob') {\n        await TyreAlert.check(nissanConnect.vehicles);\n        return true;\n      }\n      if (inputData[BackgroundService.keepAlive] == true) {")
+          sub(bg, "      try {\n        await TyreAlert.check(nissanConnect.vehicles);\n      } catch (_) {}\n", "")
+          sub(bg, "    final reminder =\n        await LowCharge.isEnabled() || await TyreAlert.isEnabled();\n",
+              "    final reminder = await LowCharge.isEnabled();\n    final tyres = await TyreAlert.isEnabled();\n")
+          sub(bg, "          keepAlive: generalSettings.keepAlive,\n        },\n      );\n    }\n", """          keepAlive: generalSettings.keepAlive,
+                  },
+                );
+              }
+
+              if (loginSettings != null && tyres) {
+                await Workmanager().registerPeriodicTask(
+                  '2',
+                  'tyreJob',
+                  frequency: Duration(hours: 24),
+                  inputData: {
+                    isWorld: loginSettings.region == CarwingsRegion.World,
+                    username: loginSettings.username,
+                    password: loginSettings.password,
+                    keepAlive: false,
+                  },
+                );
+              }
+          """)
+
+          sub(bg, "      if (task == 'tyreJob') {", "      if (task == 'tyreJob' || task == '2') {")
+
+          # ---- Low charge reminder: checked about 3 times a day ----
+          sub('lib/background_service.dart', "        frequency: Duration(minutes: 30),", "        frequency: Duration(hours: 8),")
+          sub('lib/background_service.dart', "/// Runs about every 30 minutes, also when the app is closed", "/// Runs in the background, also when the app is closed")
+          sub(LIB + 'low_charge.dart', "Text('Below ${_level.round()}% and not plugged in')",
+              "Text('Below ${_level.round()}% and not plugged in. Checked about 3 times a day')")
+
+          # ---- Low charge reminder: reads Nissan's stored figure only, never wakes the car ----
+          sub(LIB + 'low_charge.dart', """    var battery = await vehicle.requestBatteryStatus();
+              // Only ask the car for a new reading if the stored one is old
+              if (DateTime.now().difference(battery.dateTime).inHours >= 3) {
+                await vehicle.requestBatteryStatusRefresh();
+                battery = await vehicle.requestBatteryStatus();
+              }
+          """, """    // Stored figure only: this never asks the car for a new reading
+              final battery = await vehicle.requestBatteryStatus();
+          """)
+
+          # ---- Remove "keep vehicle alive" completely ----
+          bg = 'lib/background_service.dart'
+          sub(bg, """      if (inputData[BackgroundService.keepAlive] == true) {
+                  for (final vehicle in nissanConnect.vehicles) {
+                    await vehicle.requestBatteryStatusRefresh();
+                  }
+                }
+          """, "")
+          sub(bg, "    if (loginSettings != null && (generalSettings.keepAlive || reminder)) {", "    if (loginSettings != null && reminder) {")
+          sub(bg, "    final generalSettings = await PreferencesManager.getGeneralSettings();\n", "")
+          sub(bg, "          keepAlive: generalSettings.keepAlive,\n", "          keepAlive: false,\n")
+
+          # ---- Trip details: show a day if it has any distance or driving time, not only a trip count ----
+          sub(LIB + 'trip_detail_list.dart', "                  .where((trip) => trip.tripsNumber > 0)",
+              """                  .where((trip) =>
+                                trip.tripsNumber > 0 ||
+                                trip.travelTime.inMinutes > 0 ||
+                                (double.tryParse(
+                                            trip.travelDistanceKilometers.split(' ').first) ??
+                                        0) >
+                                    0)""")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
