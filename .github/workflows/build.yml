@@ -3508,6 +3508,64 @@ jobs:
           sub(vs, "'Tyre pressure OK'", "'Tyre pressure OK$old'")
           sub(vs, "                _tyreNote.isNotEmpty\n                    ? _tyreNote\n", "                _tyreStale.isNotEmpty\n                    ? _tyreStale\n                    : _tyreNote.isNotEmpty\n                    ? _tyreNote\n")
 
+          # ---- Dashboard car: smaller so the page fits, bigger padlock and wheel figures ----
+          vs = LIB + 'vehicle_status_page.dart'
+          sub(vs, "constraints: BoxConstraints(maxWidth: 260.0),", "constraints: BoxConstraints(maxWidth: 190.0),")
+          sub(vs, "          fontSize: 38.0,\n", "          fontSize: 58.0,\n")
+          sub(vs, "            fontSize: 20.0,\n            fontWeight: FontWeight.bold,", "            fontSize: 26.0,\n            fontWeight: FontWeight.bold,")
+          sub(vs, "left: box.maxWidth / 2 - 32,", "left: box.maxWidth / 2 - 40,")
+          sub(vs, "top: box.maxHeight * 0.55 - 32,", "top: box.maxHeight * 0.55 - 40,")
+          sub(vs, "width: 64,\n                                height: 64,", "width: 80,\n                                height: 80,")
+
+          # ---- Drop unlock; refresh status when the app is reopened; tidy test screen ----
+          vs = LIB + 'vehicle_status_page.dart'
+          sub(vs, "import 'package:carwingsflutter/nissanconnect/unlock_pin.dart';\n", "")
+          cut(vs, "  Future<void> _unlockRequest() async {", "  void _padlockTap() {", "")
+          sub(vs, "                                  onLongPress: _unlockRequest,\n", "")
+          sub(vs, "'Long-press the padlock to unlock the car. Tyres:", "'Unlock in the Nissan app. Tyres:")
+          sub(vs, """      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(lock == 'locked'
+                        ? 'The car is locked'
+                        : 'Lock status unknown')));
+          """, """      _load();
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(lock == 'locked'
+                        ? 'The car is locked. Refreshing.'
+                        : 'Lock status unknown. Refreshing.')));
+          """)
+          sub(vs, "class _VehicleStatusCardState extends State<VehicleStatusCard> {",
+              "class _VehicleStatusCardState extends State<VehicleStatusCard>\n    with WidgetsBindingObserver {")
+          sub(vs, """    super.initState();
+              _load();
+            }
+          """, """    super.initState();
+              WidgetsBinding.instance.addObserver(this);
+              _load();
+            }
+
+            @override
+            void dispose() {
+              WidgetsBinding.instance.removeObserver(this);
+              super.dispose();
+            }
+
+            @override
+            void didChangeAppLifecycleState(AppLifecycleState state) {
+              if (state == AppLifecycleState.resumed) _load();
+            }
+          """)
+          prefs = 'lib/preferences_page.dart'
+          sub(prefs, "import 'package:carwingsflutter/nissanconnect/unlock_pin.dart';\n", "")
+          sub(prefs, "      if (widget.session.isWorld()) UnlockPinTile(),\n", "")
+          sub(main, """          if (widget.session.getAPIType() == API_TYPE.NISSANCONNECT)
+                      ListTile(
+                        leading: const Icon(Icons.lock_outline),
+                        title: const Text('Door status (test)'),
+                        onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                            builder: (context) => DoorStatusPage(widget.session))),
+                      ),
+          """, "")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
