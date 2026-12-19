@@ -4320,6 +4320,433 @@ jobs:
               android:widgetCategory="home_screen" />
           ''')
 
+          # ---- Widgets: matching leaf icon, centred battery text, capitals; climate widget start/stop with confirm ----
+          write(ANDROID_RES + 'layout/widget_charge.xml', r'''<?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/widget_root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/widget_bg"
+              android:padding="8dp">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:gravity="center"
+                  android:orientation="horizontal">
+
+                  <FrameLayout
+                      android:layout_width="56dp"
+                      android:layout_height="56dp">
+
+                      <ImageView
+                          android:id="@+id/widget_ring"
+                          android:layout_width="match_parent"
+                          android:layout_height="match_parent"
+                          android:scaleType="fitCenter" />
+
+                      <TextView
+                          android:id="@+id/widget_percent"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_gravity="center"
+                          android:text="--"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="15sp"
+                          android:textStyle="bold" />
+                  </FrameLayout>
+
+                  <LinearLayout
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="10dp"
+                      android:gravity="center_horizontal"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:id="@+id/widget_status"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:text="Open the app"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="13sp"
+                          android:textStyle="bold" />
+
+                      <TextView
+                          android:id="@+id/widget_time"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:textColor="#FFB0BEC5"
+                          android:textSize="10sp" />
+                  </LinearLayout>
+              </LinearLayout>
+
+              <ImageView
+                  android:layout_width="16dp"
+                  android:layout_height="16dp"
+                  android:layout_gravity="top|start"
+                  android:src="@mipmap/ic_launcher" />
+          </FrameLayout>
+          ''')
+          sub(JAVA + 'ChargeWidget.java', """                String status = charging ? "Charging"
+                                  : (plugged ? "Plugged in" : "Not plugged in");""",
+              """                String status = charging ? "CHARGING"
+                                  : (plugged ? "PLUGGED IN" : "NOT PLUGGED IN");""")
+
+          # tap on the climate widget opens the app straight onto a confirm box
+          sub(cw, """        Intent launch = context.getPackageManager()
+                          .getLaunchIntentForPackage(context.getPackageName());
+                  PendingIntent open = PendingIntent.getActivity(context, 0, launch,""",
+              """        boolean stopNow = time != 0 && on && !(start > 0 && now - start > ON_LIMIT);
+                  Intent launch = context.getPackageManager()
+                          .getLaunchIntentForPackage(context.getPackageName());
+                  launch.putExtra("mtc_action", stopNow ? "stop" : "start");
+                  launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                  PendingIntent open = PendingIntent.getActivity(context, 1, launch,""")
+
+          write(JAVA + 'MainActivity.java', r'''package dk.kjeldsen.carwingsflutter;
+
+          import android.content.Intent;
+          import android.os.Bundle;
+
+          import io.flutter.embedding.android.FlutterActivity;
+          import io.flutter.embedding.engine.FlutterEngine;
+          import io.flutter.plugin.common.MethodChannel;
+
+          public class MainActivity extends FlutterActivity {
+              private String pendingAction = null;
+              private long pendingTime = 0;
+
+              private void grab(Intent intent) {
+                  if (intent != null && intent.hasExtra("mtc_action")) {
+                      pendingAction = intent.getStringExtra("mtc_action");
+                      pendingTime = System.currentTimeMillis();
+                      intent.removeExtra("mtc_action");
+                  }
+              }
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  grab(getIntent());
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  setIntent(intent);
+                  grab(intent);
+              }
+
+              @Override
+              public void configureFlutterEngine(FlutterEngine flutterEngine) {
+                  super.configureFlutterEngine(flutterEngine);
+                  new MethodChannel(flutterEngine.getDartExecutor().getBinaryMessenger(), "mtc/widgets")
+                          .setMethodCallHandler((call, result) -> {
+                              if (call.method.equals("launchAction")) {
+                                  String action = pendingAction;
+                                  boolean fresh = System.currentTimeMillis() - pendingTime < 120000L;
+                                  pendingAction = null;
+                                  result.success(fresh ? action : null);
+                              } else {
+                                  WidgetRefresh.refresh(getApplicationContext());
+                                  result.success(null);
+                              }
+                          });
+              }
+          }
+          ''')
+
+          write('lib/widget_action.dart', """import 'package:carwingsflutter/nissanconnect/widget_data.dart';
+          import 'package:carwingsflutter/session.dart';
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
+
+          /// Handles a tap on the climate widget: asks first, then starts or stops
+          class WidgetAction {
+            static const _channel = MethodChannel('mtc/widgets');
+            static bool _busy = false;
+
+            static Future<void> check(BuildContext context, Session session) async {
+              if (_busy) return;
+              String? action;
+              try {
+                action = await _channel.invokeMethod<String>('launchAction');
+              } catch (_) {
+                return;
+              }
+              if (action != 'start' && action != 'stop') return;
+              if (!context.mounted) return;
+              _busy = true;
+              try {
+                await _run(context, session, action == 'start');
+              } finally {
+                _busy = false;
+              }
+            }
+
+            static Future<void> _run(
+                BuildContext context, Session session, bool start) async {
+              int target = await WidgetData.loadTarget() ?? 21;
+              if (target < 16) target = 16;
+              if (target > 26) target = 26;
+              if (!context.mounted) return;
+              final sure = await showDialog<bool>(
+                context: context,
+                barrierDismissible: false,
+                builder: (dialog) => AlertDialog(
+                  title: Text(start ? 'Start the climate?' : 'Stop the climate?'),
+                  content: Text(start
+                      ? 'This sends a start command to the car, set to $target°C.'
+                      : 'This sends a stop command to the car.'),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(dialog, false),
+                        child: Text('Cancel')),
+                    TextButton(
+                        onPressed: () => Navigator.pop(dialog, true),
+                        child: Text(start ? 'Start' : 'Stop')),
+                  ],
+                ),
+              );
+              if (sure != true) {
+                SystemNavigator.pop();
+                return;
+              }
+              String message;
+              try {
+                final vehicle = session.nissanConnect.vehicle;
+                final ok = start
+                    ? await vehicle.requestClimateControlOn(DateTime.now(), target)
+                    : await vehicle.requestClimateControlOff();
+                if (ok) {
+                  await WidgetData.saveClimate(on: start, target: start ? target : null);
+                  message = start ? 'Climate started at $target°C' : 'Climate stopped';
+                } else {
+                  message = 'Command sent, but Nissan did not confirm it. Check the car.';
+                }
+              } catch (_) {
+                message = 'The command failed. Nothing was changed.';
+              }
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(duration: Duration(seconds: 3), content: Text(message)));
+              }
+              await Future.delayed(Duration(seconds: 3));
+              SystemNavigator.pop();
+            }
+          }
+          """)
+
+          sub(main, "import 'package:carwingsflutter/app_logo.dart';",
+              "import 'package:carwingsflutter/app_logo.dart';\nimport 'package:carwingsflutter/widget_action.dart';")
+          sub(main, "class _MainPageState extends State<MainPage> {",
+              "class _MainPageState extends State<MainPage> with WidgetsBindingObserver {")
+          sub(main, """    BackgroundService.ensureWidgetJob().catchError((_) {});
+
+              super.initState();
+            }
+          """, """    BackgroundService.ensureWidgetJob().catchError((_) {});
+              WidgetsBinding.instance.addObserver(this);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) WidgetAction.check(context, widget.session);
+              });
+
+              super.initState();
+            }
+
+            @override
+            void dispose() {
+              WidgetsBinding.instance.removeObserver(this);
+              super.dispose();
+            }
+
+            @override
+            void didChangeAppLifecycleState(AppLifecycleState state) {
+              if (state == AppLifecycleState.resumed && mounted) {
+                WidgetAction.check(context, widget.session);
+              }
+            }
+          """)
+
+          # ---- Notifications: climate command sent; unlocked-at-night check (about 23:00) ----
+          # climate notification helper
+          sub('lib/widget_action.dart', "import 'package:carwingsflutter/nissanconnect/widget_data.dart';",
+              "import 'package:carwingsflutter/nissanconnect/low_charge.dart';\nimport 'package:carwingsflutter/nissanconnect/widget_data.dart';")
+          sub('lib/widget_action.dart', "  static bool _busy = false;\n", """  static bool _busy = false;
+
+            /// Phone notification saying what command was sent
+            static Future<void> climateNote(String text) async {
+              try {
+                await LowCharge.requestPermission();
+                await LowCharge.notify('Climate', text,
+                    id: 3, channel: 'climate', channelName: 'Climate commands');
+              } catch (_) {}
+            }
+          """)
+          sub('lib/widget_action.dart', "        message = start ? 'Climate started at $target°C' : 'Climate stopped';\n",
+              "        message = start ? 'Climate started at $target°C' : 'Climate stopped';\n        await climateNote(message);\n")
+          cp = LIB + 'climate_control_page.dart'
+          sub(cp, "import 'package:carwingsflutter/nissanconnect/widget_data.dart';",
+              "import 'package:carwingsflutter/nissanconnect/widget_data.dart';\nimport 'package:carwingsflutter/widget_action.dart';")
+          sub(cp, """                _snackbar(
+                              'Climate Control was turned on at ${_sliderDesiredCabinTemperature.toInt()}°C');
+          """, """                _snackbar(
+                              'Climate Control was turned on at ${_sliderDesiredCabinTemperature.toInt()}°C');
+                          WidgetAction.climateNote(
+                              'Climate started at ${_sliderDesiredCabinTemperature.toInt()}°C');
+          """)
+          sub(cp, """                _snackbar('Climate Control was turned off');
+                          WidgetData.saveClimate(on: false, cabin: _cabinTemperature);
+          """, """                _snackbar('Climate Control was turned off');
+                          WidgetAction.climateNote('Climate stopped');
+                          WidgetData.saveClimate(on: false, cabin: _cabinTemperature);
+          """)
+
+          # unlocked-at-night check
+          write(LIB + 'night_lock.dart', """import 'package:carwingsflutter/background_service.dart';
+          import 'package:carwingsflutter/nissanconnect/low_charge.dart';
+          import 'package:dartnissanconnect/dartnissanconnect.dart';
+          import 'package:dartnissanconnect/src/util/my_nissan_settings.dart';
+          import 'package:flutter/material.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          class NightLock {
+            static const _enabled = 'nightLockEnabled';
+
+            static Future<bool> isEnabled() async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.reload();
+              return prefs.getBool(_enabled) ?? false;
+            }
+
+            static Future<void> setEnabled(bool value) async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setBool(_enabled, value);
+            }
+
+            /// Time until the next 23:00
+            static Duration untilNext() {
+              final now = DateTime.now();
+              var next = DateTime(now.year, now.month, now.day, 23);
+              if (!next.isAfter(now.add(Duration(minutes: 1)))) {
+                next = next.add(Duration(days: 1));
+              }
+              return next.difference(now);
+            }
+
+            static String _when(DateTime t) {
+              const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+              return '${days[t.weekday - 1]} ${t.hour}:${t.minute.toString().padLeft(2, '0')}';
+            }
+
+            /// Reads the lock status Nissan already holds; it does not ask the car
+            static Future<void> check(List<NissanConnectVehicle> vehicles) async {
+              if (vehicles.isEmpty || !await isEnabled()) return;
+              final vehicle = vehicles.first;
+              final response = await vehicle.session.requestWithRetry(
+                endpoint:
+                    '${MyNissanSettings.eu.carAdapterBaseUrl}/v1/cars/${vehicle.vin}/lock-status',
+                method: 'GET',
+              );
+              if (response.statusCode >= 400) return;
+              final data = response.body['data']['attributes'] as Map;
+              if (data['lockStatus'] != 'unlocked') return;
+              final updated = DateTime.tryParse('${data['lastUpdateTime']}')?.toLocal();
+              await LowCharge.notify(
+                  'Car may be unlocked',
+                  updated == null
+                      ? 'Nissan reports the car as unlocked.'
+                      : 'Nissan last reported the car unlocked (${_when(updated)}).',
+                  id: 4,
+                  channel: 'night_lock',
+                  channelName: 'Unlocked at night');
+            }
+          }
+
+          class NightLockTile extends StatefulWidget {
+            @override
+            State<NightLockTile> createState() => _NightLockTileState();
+          }
+
+          class _NightLockTileState extends State<NightLockTile> {
+            bool _on = false;
+
+            @override
+            void initState() {
+              super.initState();
+              NightLock.isEnabled().then((on) {
+                if (mounted) setState(() => _on = on);
+              });
+            }
+
+            Future<void> _toggle(bool value) async {
+              setState(() => _on = value);
+              if (value) await LowCharge.requestPermission();
+              await NightLock.setEnabled(value);
+              await BackgroundService.sync();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Column(
+                children: <Widget>[
+                  SwitchListTile(
+                    title: Text('Unlocked at night alert'),
+                    subtitle: Text(
+                        'Around 23:00, notifies if Nissan last reported the car unlocked'),
+                    value: _on,
+                    onChanged: _toggle,
+                  ),
+                  if (_on)
+                    TextButton(
+                      onPressed: () => LowCharge.notify(
+                          'Test alert', 'Notifications are working.',
+                          id: 4, channel: 'night_lock', channelName: 'Unlocked at night'),
+                      child: Text('Send test notification'),
+                    ),
+                ],
+              );
+            }
+          }
+          """)
+          prefs = 'lib/preferences_page.dart'
+          sub(prefs, "import 'package:carwingsflutter/nissanconnect/low_charge.dart';",
+              "import 'package:carwingsflutter/nissanconnect/low_charge.dart';\nimport 'package:carwingsflutter/nissanconnect/night_lock.dart';")
+          sub(prefs, "      if (widget.session.isWorld()) TyreAlertTile(),\n",
+              "      if (widget.session.isWorld()) TyreAlertTile(),\n      if (widget.session.isWorld()) NightLockTile(),\n")
+
+          bs = 'lib/background_service.dart'
+          sub(bs, "import 'package:carwingsflutter/nissanconnect/low_charge.dart';",
+              "import 'package:carwingsflutter/nissanconnect/low_charge.dart';\nimport 'package:carwingsflutter/nissanconnect/night_lock.dart';")
+          sub(bs, """      if (task == 'tyreJob' || task == '2') {""", """      if (task == 'nightLockJob' || task == '4') {
+                  await NightLock.check(nissanConnect.vehicles);
+                  return true;
+                }
+                if (task == 'tyreJob' || task == '2') {""")
+          sub(bs, "    final tyres = await TyreAlert.isEnabled();\n",
+              "    final tyres = await TyreAlert.isEnabled();\n    final night = await NightLock.isEnabled();\n")
+          sub(bs, """    if (loginSettings != null && tyres) {""", """    if (loginSettings != null && night) {
+                await Workmanager().registerPeriodicTask(
+                  '4',
+                  'nightLockJob',
+                  frequency: Duration(hours: 24),
+                  initialDelay: NightLock.untilNext(),
+                  inputData: {
+                    isWorld: loginSettings.region == CarwingsRegion.World,
+                    username: loginSettings.username,
+                    password: loginSettings.password,
+                    keepAlive: false,
+                  },
+                );
+              }
+
+              if (loginSettings != null && tyres) {""")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
