@@ -4747,6 +4747,99 @@ jobs:
 
               if (loginSettings != null && tyres) {""")
 
+          # ---- Padlock (red unlocked / green locked) in the top-right corner of the battery widget ----
+          cwj = JAVA + 'ChargeWidget.java'
+          sub(cwj, "import android.graphics.RectF;\n", "import android.graphics.RectF;\nimport android.view.View;\n")
+          sub(cwj, "    @Override\n    public void onUpdate(", r'''    private static Bitmap padlock(boolean locked, int colour) {
+                  int size = 96;
+                  Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+                  Canvas canvas = new Canvas(bitmap);
+                  Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  paint.setColor(colour);
+                  paint.setStyle(Paint.Style.FILL);
+                  canvas.drawRoundRect(new RectF(16, 44, 80, 90), 8, 8, paint);
+                  paint.setStyle(Paint.Style.STROKE);
+                  paint.setStrokeWidth(9f);
+                  paint.setStrokeCap(Paint.Cap.ROUND);
+                  if (locked) {
+                      canvas.drawArc(new RectF(28, 10, 68, 58), 180f, 180f, false, paint);
+                      canvas.drawLine(28, 34, 28, 46, paint);
+                      canvas.drawLine(68, 34, 68, 46, paint);
+                  } else {
+                      canvas.drawArc(new RectF(28, 4, 68, 52), 180f, 180f, false, paint);
+                      canvas.drawLine(28, 28, 28, 46, paint);
+                      canvas.drawLine(68, 28, 68, 34, paint);
+                  }
+                  paint.setStyle(Paint.Style.FILL);
+                  paint.setColor(0xFF0F4C5C);
+                  canvas.drawCircle(48, 63, 6f, paint);
+                  canvas.drawRect(46, 63, 50, 76, paint);
+                  return bitmap;
+              }
+
+              @Override
+              public void onUpdate(''')
+          sub(cwj, "        boolean charging = false;\n        long time = 0;\n",
+              "        boolean charging = false;\n        long time = 0;\n        String lock = null;\n        long lockTime = 0;\n")
+          sub(cwj, '            time = prefs.getLong("flutter.widgetTime", 0);\n',
+              '            time = prefs.getLong("flutter.widgetTime", 0);\n            lock = prefs.getString("flutter.widgetLock", null);\n            lockTime = prefs.getLong("flutter.widgetLockTime", 0);\n')
+          sub(cwj, "            manager.updateAppWidget(id, views);\n", """            if (lock != null && (lock.equals("locked") || lock.equals("unlocked"))) {
+                          boolean stale = System.currentTimeMillis() - lockTime > 12L * 3600L * 1000L;
+                          boolean isLocked = lock.equals("locked");
+                          int lockColour = stale ? 0xFF90A4AE : (isLocked ? GREEN : RED);
+                          views.setImageViewBitmap(R.id.widget_lock, padlock(isLocked, lockColour));
+                          views.setViewVisibility(R.id.widget_lock, View.VISIBLE);
+                      } else {
+                          views.setViewVisibility(R.id.widget_lock, View.GONE);
+                      }
+                      manager.updateAppWidget(id, views);
+          """)
+          sub(ANDROID_RES + 'layout/widget_charge.xml', """        android:layout_gravity="top|start"
+                  android:src="@mipmap/ic_launcher" />
+          </FrameLayout>""", """        android:layout_gravity="top|start"
+                  android:src="@mipmap/ic_launcher" />
+
+              <ImageView
+                  android:id="@+id/widget_lock"
+                  android:layout_width="16dp"
+                  android:layout_height="16dp"
+                  android:layout_gravity="top|end"
+                  android:visibility="gone" />
+          </FrameLayout>""")
+
+          wd = LIB + 'widget_data.dart'
+          sub(wd, "import 'package:dartnissanconnect/dartnissanconnect.dart';\n",
+              "import 'package:dartnissanconnect/dartnissanconnect.dart';\nimport 'package:dartnissanconnect/src/util/my_nissan_settings.dart';\n")
+          sub(wd, "    await save(await vehicles.first.requestBatteryStatus());\n  }\n", """    final vehicle = vehicles.first;
+              await save(await vehicle.requestBatteryStatus());
+              try {
+                final response = await vehicle.session.requestWithRetry(
+                  endpoint:
+                      '${MyNissanSettings.eu.carAdapterBaseUrl}/v1/cars/${vehicle.vin}/lock-status',
+                  method: 'GET',
+                );
+                if (response.statusCode < 400) {
+                  await saveLock(
+                      response.body['data']['attributes']['lockStatus']?.toString());
+                }
+              } catch (_) {}
+            }
+
+            /// Last known lock status, for the padlock on the battery widget
+            static Future<void> saveLock(String? status) async {
+              if (status == null) return;
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString('widgetLock', status);
+              await prefs.setInt('widgetLockTime', DateTime.now().millisecondsSinceEpoch);
+              await poke();
+            }
+          """)
+          vs = LIB + 'vehicle_status_page.dart'
+          sub(vs, "import 'package:carwingsflutter/nissanconnect/tyre_pressure.dart';",
+              "import 'package:carwingsflutter/nissanconnect/tyre_pressure.dart';\nimport 'package:carwingsflutter/nissanconnect/widget_data.dart';")
+          sub(vs, "      _tyreNote = note;\n      _loading = false;\n    });\n  }\n",
+              "      _tyreNote = note;\n      _loading = false;\n    });\n    WidgetData.saveLock(doors?['lockStatus']?.toString());\n  }\n")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
