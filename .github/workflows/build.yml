@@ -3566,6 +3566,534 @@ jobs:
                       ),
           """, "")
 
+          # ---- Padlock is display-only (Nissan refuses lock/unlock from outside its own app) ----
+          vs = LIB + 'vehicle_status_page.dart'
+          cut(vs, "  Future<void> _lock() async {", "  Future<void> _load() async {", "")
+          cut(vs, "  void _padlockTap() {", "  @override\n  Widget build(BuildContext context) {", """  void _padlockTap() {
+              _load();
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text('Refreshing car status.')));
+            }
+
+          """)
+          sub(vs, "'Tap the red padlock to lock the car. Tyres:", "'Lock the car with the Nissan app. Tyres:")
+
+          # ---- Widgets: RAG battery ring with app icon, new climate status widget, old climate widget removed ----
+          import os, shutil
+          JAVA = 'android/app/src/main/java/dk/kjeldsen/carwingsflutter/'
+          ANDROID_RES = 'android/app/src/main/res/'
+
+          write(JAVA + 'WidgetRefresh.java', r'''package dk.kjeldsen.carwingsflutter;
+
+          import android.appwidget.AppWidgetManager;
+          import android.content.ComponentName;
+          import android.content.Context;
+          import android.content.Intent;
+
+          /** Asks both home screen widgets to redraw from the saved figures. */
+          public class WidgetRefresh {
+              public static void refresh(Context context) {
+                  AppWidgetManager manager = AppWidgetManager.getInstance(context);
+                  Class<?>[] classes = new Class<?>[] {ChargeWidget.class, ClimateStatusWidget.class};
+                  for (Class<?> cls : classes) {
+                      int[] ids = manager.getAppWidgetIds(new ComponentName(context, cls));
+                      if (ids.length > 0) {
+                          Intent intent = new Intent(context, cls);
+                          intent.setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE);
+                          intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids);
+                          context.sendBroadcast(intent);
+                      }
+                  }
+              }
+          }
+          ''')
+
+          write(JAVA + 'MainActivity.java', r'''package dk.kjeldsen.carwingsflutter;
+
+          import io.flutter.embedding.android.FlutterActivity;
+          import io.flutter.embedding.engine.FlutterEngine;
+          import io.flutter.plugin.common.MethodChannel;
+
+          public class MainActivity extends FlutterActivity {
+              @Override
+              public void configureFlutterEngine(FlutterEngine flutterEngine) {
+                  super.configureFlutterEngine(flutterEngine);
+                  new MethodChannel(flutterEngine.getDartExecutor().getBinaryMessenger(), "mtc/widgets")
+                          .setMethodCallHandler((call, result) -> {
+                              WidgetRefresh.refresh(getApplicationContext());
+                              result.success(null);
+                          });
+              }
+          }
+          ''')
+
+          write(JAVA + 'ChargeWidget.java', r'''package dk.kjeldsen.carwingsflutter;
+
+          import android.appwidget.AppWidgetManager;
+          import android.appwidget.AppWidgetProvider;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.graphics.RectF;
+          import android.widget.RemoteViews;
+
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.Locale;
+
+          /** Shows the charge level saved by the app (Flutter shared preferences). */
+          public class ChargeWidget extends AppWidgetProvider {
+              private static final int GREEN = 0xFF66E070;
+              private static final int AMBER = 0xFFFFC107;
+              private static final int RED = 0xFFFF5252;
+
+              private static Bitmap ring(long percent, int colour) {
+                  int size = 200;
+                  float stroke = 20f;
+                  Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+                  Canvas canvas = new Canvas(bitmap);
+                  Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  paint.setStyle(Paint.Style.STROKE);
+                  paint.setStrokeWidth(stroke);
+                  paint.setStrokeCap(Paint.Cap.ROUND);
+                  RectF box = new RectF(stroke, stroke, size - stroke, size - stroke);
+                  paint.setColor(0x33FFFFFF);
+                  canvas.drawArc(box, 0f, 360f, false, paint);
+                  if (percent > 0) {
+                      paint.setColor(colour);
+                      canvas.drawArc(box, -90f, 360f * Math.min(percent, 100) / 100f, false, paint);
+                  }
+                  return bitmap;
+              }
+
+              @Override
+              public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
+                  SharedPreferences prefs = context.getSharedPreferences(
+                          "FlutterSharedPreferences", Context.MODE_PRIVATE);
+                  long percent = -1;
+                  boolean plugged = false;
+                  boolean charging = false;
+                  long time = 0;
+                  try {
+                      percent = prefs.getLong("flutter.widgetPercent", -1);
+                      plugged = prefs.getBoolean("flutter.widgetPlugged", false);
+                      charging = prefs.getBoolean("flutter.widgetCharging", false);
+                      time = prefs.getLong("flutter.widgetTime", 0);
+                  } catch (Exception e) {
+                      percent = -1;
+                  }
+
+                  for (int id : ids) {
+                      RemoteViews views = new RemoteViews(
+                              context.getPackageName(), R.layout.widget_charge);
+                      if (percent < 0) {
+                          views.setImageViewBitmap(R.id.widget_ring, ring(0, GREEN));
+                          views.setTextViewText(R.id.widget_percent, "--");
+                          views.setTextViewText(R.id.widget_status, "Open the app");
+                          views.setTextColor(R.id.widget_status, 0xFFFFFFFF);
+                          views.setTextViewText(R.id.widget_time, "");
+                      } else {
+                          int level = percent < 20 ? RED : (percent < 40 ? AMBER : GREEN);
+                          views.setImageViewBitmap(R.id.widget_ring, ring(percent, level));
+                          views.setTextViewText(R.id.widget_percent, percent + "%");
+                          String status = charging ? "Charging"
+                                  : (plugged ? "Plugged in" : "Not plugged in");
+                          int statusColour = charging ? GREEN : (plugged ? AMBER : RED);
+                          views.setTextViewText(R.id.widget_status, status);
+                          views.setTextColor(R.id.widget_status, statusColour);
+                          String when = time > 0
+                                  ? new SimpleDateFormat("EEE H:mm", Locale.getDefault())
+                                          .format(new Date(time))
+                                  : "";
+                          views.setTextViewText(R.id.widget_time, when);
+                      }
+                      manager.updateAppWidget(id, views);
+                  }
+              }
+          }
+          ''')
+
+          write(ANDROID_RES + 'layout/widget_charge.xml', r'''<?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/widget_root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/widget_bg"
+              android:gravity="center_vertical"
+              android:orientation="horizontal"
+              android:padding="10dp">
+
+              <FrameLayout
+                  android:layout_width="62dp"
+                  android:layout_height="62dp">
+
+                  <ImageView
+                      android:id="@+id/widget_ring"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent"
+                      android:scaleType="fitCenter" />
+
+                  <TextView
+                      android:id="@+id/widget_percent"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_gravity="center"
+                      android:text="--"
+                      android:textColor="#FFFFFFFF"
+                      android:textSize="16sp"
+                      android:textStyle="bold" />
+              </FrameLayout>
+
+              <LinearLayout
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="10dp"
+                  android:orientation="vertical">
+
+                  <ImageView
+                      android:layout_width="20dp"
+                      android:layout_height="20dp"
+                      android:src="@mipmap/ic_launcher" />
+
+                  <TextView
+                      android:id="@+id/widget_status"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="Open the app"
+                      android:textColor="#FFFFFFFF"
+                      android:textSize="13sp" />
+
+                  <TextView
+                      android:id="@+id/widget_time"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:textColor="#FFB0BEC5"
+                      android:textSize="10sp" />
+              </LinearLayout>
+          </LinearLayout>
+          ''')
+
+          write(ANDROID_RES + 'xml/charge_widget_info.xml', r'''<?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:initialLayout="@layout/widget_charge"
+              android:minHeight="70dp"
+              android:minWidth="150dp"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:widgetCategory="home_screen" />
+          ''')
+
+          # ---- climate status widget ----
+          os.makedirs(ANDROID_RES + 'drawable-nodpi', exist_ok=True)
+          shutil.copy('images/aircondition.png', ANDROID_RES + 'drawable-nodpi/widget_fan.png')
+
+          write(JAVA + 'ClimateStatusWidget.java', r'''package dk.kjeldsen.carwingsflutter;
+
+          import android.app.PendingIntent;
+          import android.appwidget.AppWidgetManager;
+          import android.appwidget.AppWidgetProvider;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.widget.RemoteViews;
+
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.Locale;
+
+          /** Shows the last known climate status saved by the app. Never asks the car. */
+          public class ClimateStatusWidget extends AppWidgetProvider {
+              private static final int GREEN = 0xFF66E070;
+              private static final int GREY = 0xFF90A4AE;
+              private static final long ON_LIMIT = 20L * 60L * 1000L;
+
+              @Override
+              public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
+                  SharedPreferences prefs = context.getSharedPreferences(
+                          "FlutterSharedPreferences", Context.MODE_PRIVATE);
+                  boolean on = false;
+                  long start = 0;
+                  long time = 0;
+                  long cabin = -1000;
+                  long target = -1;
+                  try {
+                      on = prefs.getBoolean("flutter.widgetClimateOn", false);
+                      start = prefs.getLong("flutter.widgetClimateStart", 0);
+                      time = prefs.getLong("flutter.widgetClimateTime", 0);
+                      cabin = prefs.getLong("flutter.widgetClimateCabin", -1000);
+                      target = prefs.getLong("flutter.widgetClimateTarget", -1);
+                  } catch (Exception e) {
+                      time = 0;
+                  }
+                  long now = System.currentTimeMillis();
+                  SimpleDateFormat clock = new SimpleDateFormat("H:mm", Locale.getDefault());
+
+                  String status;
+                  int fanColour;
+                  if (time == 0) {
+                      status = "Open Climate in the app";
+                      fanColour = GREY;
+                  } else if (on && start > 0 && now - start > ON_LIMIT) {
+                      status = "Status unknown";
+                      fanColour = GREY;
+                  } else if (on) {
+                      status = start > 0 ? "On since " + clock.format(new Date(start)) : "On";
+                      fanColour = GREEN;
+                  } else {
+                      status = "Off";
+                      fanColour = GREY;
+                  }
+                  String cabinText = cabin > -1000
+                          ? "Cabin " + Math.round(cabin / 10.0) + "\u00b0C" : "Cabin --";
+                  String targetText = target >= 0 ? "Target " + target + "\u00b0C" : "Target --";
+                  String when = time > 0
+                          ? new SimpleDateFormat("EEE H:mm", Locale.getDefault()).format(new Date(time))
+                          : "";
+
+                  Intent launch = context.getPackageManager()
+                          .getLaunchIntentForPackage(context.getPackageName());
+                  PendingIntent open = PendingIntent.getActivity(context, 0, launch,
+                          PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+                  for (int id : ids) {
+                      RemoteViews views = new RemoteViews(
+                              context.getPackageName(), R.layout.widget_climate);
+                      views.setInt(R.id.climate_fan, "setColorFilter", fanColour);
+                      views.setTextViewText(R.id.climate_status, status);
+                      views.setTextColor(R.id.climate_status, fanColour == GREEN ? GREEN : 0xFFFFFFFF);
+                      views.setTextViewText(R.id.climate_cabin, cabinText);
+                      views.setTextViewText(R.id.climate_target, targetText);
+                      views.setTextViewText(R.id.climate_time, when);
+                      views.setOnClickPendingIntent(R.id.climate_root, open);
+                      manager.updateAppWidget(id, views);
+                  }
+              }
+          }
+          ''')
+
+          write(ANDROID_RES + 'layout/widget_climate.xml', r'''<?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/climate_root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/widget_bg"
+              android:padding="10dp">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal">
+
+                  <ImageView
+                      android:id="@+id/climate_fan"
+                      android:layout_width="48dp"
+                      android:layout_height="48dp"
+                      android:scaleType="fitCenter"
+                      android:src="@drawable/widget_fan" />
+
+                  <LinearLayout
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="12dp"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:id="@+id/climate_status"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="Open Climate in the app"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="14sp"
+                          android:textStyle="bold" />
+
+                      <TextView
+                          android:id="@+id/climate_cabin"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="12sp" />
+
+                      <TextView
+                          android:id="@+id/climate_target"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="12sp" />
+
+                      <TextView
+                          android:id="@+id/climate_time"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:textColor="#FFB0BEC5"
+                          android:textSize="10sp" />
+                  </LinearLayout>
+              </LinearLayout>
+
+              <ImageView
+                  android:layout_width="20dp"
+                  android:layout_height="20dp"
+                  android:layout_gravity="top|end"
+                  android:src="@mipmap/ic_launcher" />
+          </FrameLayout>
+          ''')
+
+          write(ANDROID_RES + 'xml/climate_status_widget_info.xml', r'''<?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:initialLayout="@layout/widget_climate"
+              android:minHeight="80dp"
+              android:minWidth="200dp"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:widgetCategory="home_screen" />
+          ''')
+
+          # ---- remove the old Carwings climate widget (and its donation check) ----
+          for old in [JAVA + 'ClimateControlWidget.java', JAVA + 'ClimateControlConfigWidget.java',
+                      ANDROID_RES + 'xml/climate_control_widget_info.xml']:
+              os.remove(old)
+          sub(manifest, """        <activity android:name=".ClimateControlConfigWidget"
+                            android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/>
+                      </intent-filter>
+                  </activity>
+                  <receiver android:name=".ClimateControlWidget"
+                            android:exported="true" android:label="Climate Control">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+                      </intent-filter>
+
+                      <meta-data
+                              android:name="android.appwidget.provider"
+                              android:resource="@xml/climate_control_widget_info"/>
+                  </receiver>
+          """, """        <receiver android:name=".ClimateStatusWidget"
+                            android:exported="true" android:label="MTC climate">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+                      </intent-filter>
+                      <meta-data
+                              android:name="android.appwidget.provider"
+                              android:resource="@xml/climate_status_widget_info"/>
+                  </receiver>
+          """)
+
+          # ---- Flutter side: save climate figures, poke widgets ----
+          wd = LIB + 'widget_data.dart'
+          write(wd, """import 'package:dartnissanconnect/dartnissanconnect.dart';
+          import 'package:flutter/services.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          /// Saves the latest figures where the home screen widgets read them
+          class WidgetData {
+            static const _channel = MethodChannel('mtc/widgets');
+
+            /// Tells the widgets to redraw (does nothing if the app is not on screen)
+            static Future<void> poke() async {
+              try {
+                await _channel.invokeMethod('update');
+              } catch (_) {}
+            }
+
+            static Future<void> save(NissanConnectBattery battery) async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setInt('widgetPercent', battery.batteryPercentage);
+              await prefs.setBool('widgetPlugged', battery.isConnected);
+              await prefs.setBool('widgetCharging', battery.isCharging);
+              await prefs.setInt('widgetTime', battery.dateTime.millisecondsSinceEpoch);
+              await poke();
+            }
+
+            /// Reads the figure Nissan has stored; it never asks the car for a new one
+            static Future<void> refresh(List<NissanConnectVehicle> vehicles) async {
+              if (vehicles.isEmpty) return;
+              await save(await vehicles.first.requestBatteryStatus());
+            }
+
+            /// Last climate figures, for the climate widget
+            static Future<void> saveClimate(
+                {bool? on, double? cabin, int? target}) async {
+              final prefs = await SharedPreferences.getInstance();
+              final now = DateTime.now().millisecondsSinceEpoch;
+              if (on != null) {
+                final wasOn = prefs.getBool('widgetClimateOn') ?? false;
+                await prefs.setBool('widgetClimateOn', on);
+                if (on && !wasOn) await prefs.setInt('widgetClimateStart', now);
+                if (!on) await prefs.setInt('widgetClimateStart', 0);
+              }
+              if (cabin != null) {
+                await prefs.setInt('widgetClimateCabin', (cabin * 10).round());
+              }
+              if (target != null) await prefs.setInt('widgetClimateTarget', target);
+              await prefs.setInt('widgetClimateTime', now);
+              await poke();
+            }
+
+            static Future<int?> loadTarget() async {
+              final prefs = await SharedPreferences.getInstance();
+              return prefs.getInt('climateTarget');
+            }
+
+            static Future<void> saveTarget(int value) async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setInt('climateTarget', value);
+            }
+          }
+          """)
+
+          cp = LIB + 'climate_control_page.dart'
+          sub(cp, "import 'package:carwingsflutter/safe_area_scaffold.dart';",
+              "import 'package:carwingsflutter/nissanconnect/widget_data.dart';\nimport 'package:carwingsflutter/safe_area_scaffold.dart';")
+          sub(cp, "    super.initState();\n    widget.session.nissanConnect.vehicle\n        .requestClimateControlStatusRefresh()",
+              """    super.initState();
+              WidgetData.loadTarget().then((value) {
+                if (value != null && mounted) {
+                  setState(() {
+                    _sliderDesiredCabinTemperature = value.clamp(16, 26).toDouble();
+                  });
+                }
+              });
+              widget.session.nissanConnect.vehicle
+                  .requestClimateControlStatusRefresh()""")
+          sub(cp, "                  _climateControlIsReady = true;\n                });\n",
+              """                  _climateControlIsReady = true;
+                          });
+                          WidgetData.saveClimate(
+                              on: hvac.isRunning,
+                              cabin: hvac.cabinTemperature,
+                              target: _sliderDesiredCabinTemperature.toInt());
+          """)
+          sub(cp, """            .then((_) {
+                        _snackbar('Climate Control was turned on');
+                      })""", """            .then((ok) {
+                        if (ok) {
+                          _snackbar(
+                              'Climate Control was turned on at ${_sliderDesiredCabinTemperature.toInt()}°C');
+                          WidgetData.saveClimate(
+                              on: true,
+                              cabin: _cabinTemperature,
+                              target: _sliderDesiredCabinTemperature.toInt());
+                        } else {
+                          _snackbar(
+                              'Command sent, but Nissan did not confirm it. Check the car.');
+                        }
+                      })""")
+          sub(cp, """            .then((_) {
+                        _snackbar('Climate Control was turned off');
+                      })""", """            .then((ok) {
+                        if (ok) {
+                          _snackbar('Climate Control was turned off');
+                          WidgetData.saveClimate(on: false, cabin: _cabinTemperature);
+                        } else {
+                          _snackbar(
+                              'Command sent, but Nissan did not confirm it. Check the car.');
+                        }
+                      })""")
+          sub(cp, "                    max: 26,\n", "                    max: 26,\n                    onChangeEnd: (value) =>\n                        WidgetData.saveTarget(value.toInt()),\n")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
