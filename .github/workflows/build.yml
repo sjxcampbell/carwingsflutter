@@ -2596,6 +2596,77 @@ jobs:
                                         0) >
                                     0)""")
 
+          # ---- Trip details: newest day first (Nissan's list is not in date order) ----
+          sub(LIB + 'trip_detail_list.dart', "              children: _statsTrips!\n",
+              "              children: ([..._statsTrips!]\n                    ..sort((a, b) => b.date.compareTo(a.date)))\n")
+
+          # ---- Dashboard strip also shows tyre pressure OK / LOW ----
+          ls = LIB + 'lock_status.dart'
+          sub(ls, "import 'package:carwingsflutter/nissanconnect/vehicle_status_page.dart';",
+              "import 'package:carwingsflutter/nissanconnect/tyre_pressure.dart';\nimport 'package:carwingsflutter/nissanconnect/vehicle_status_page.dart';")
+          sub(ls, "  bool _loading = true;\n", "  bool _loading = true;\n  bool? _tyresLow;\n")
+          sub(ls, "    if (mounted) {\n      setState(() {\n        _data = data;\n", """    // Pressures Nissan has stored; null means unknown
+              bool? tyresLow;
+              try {
+                final vehicle = widget.session.nissanConnect.vehicle;
+                final response = await vehicle.session.requestWithRetry(
+                  endpoint:
+                      '${MyNissanSettings.eu.carAdapterBaseUrl}/v1/cars/${vehicle.vin}/pressure',
+                  method: 'GET',
+                );
+                if (response.statusCode < 400) {
+                  final tyres = response.body['data']['attributes'] as Map;
+                  final limit = await TyrePressure.get() * 0.9;
+                  var any = false;
+                  var low = false;
+                  for (final wheel in ['fl', 'fr', 'rl', 'rr']) {
+                    final psi = toPsi(tyres['${wheel}Pressure']);
+                    if (psi == null) continue;
+                    any = true;
+                    if (psi < limit) low = true;
+                  }
+                  tyresLow = any ? low : null;
+                }
+              } catch (_) {}
+              if (mounted) {
+                setState(() {
+                  _tyresLow = tyresLow;
+                  _data = data;
+          """)
+          sub(ls, "        title: Text(title),\n        subtitle: Text(\n          detail,\n          style: open.isNotEmpty\n              ? TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)\n              : null,\n        ),\n", """        title: Text(title),
+                  isThreeLine: _tyresLow != null,
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        detail,
+                        style: open.isNotEmpty
+                            ? TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)
+                            : null,
+                      ),
+                      if (_tyresLow != null)
+                        Row(
+                          children: <Widget>[
+                            Icon(
+                              _tyresLow! ? Icons.warning_amber : Icons.check_circle,
+                              size: 16.0,
+                              color: _tyresLow! ? Colors.orange : Colors.green,
+                            ),
+                            const SizedBox(width: 4.0),
+                            Text(
+                              _tyresLow! ? 'Tyre pressure LOW' : 'Tyre pressure OK',
+                              style: TextStyle(
+                                color: _tyresLow! ? Colors.orange : Colors.green,
+                                fontWeight:
+                                    _tyresLow! ? FontWeight.bold : FontWeight.normal,
+                              ),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+          """)
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
