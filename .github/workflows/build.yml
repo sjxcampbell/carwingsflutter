@@ -2667,6 +2667,847 @@ jobs:
                   ),
           """)
 
+          # ---- Mirrors point backwards ----
+          vs = LIB + 'vehicle_status_page.dart'
+          sub(vs, "canvas.drawLine(const Offset(108, 180), const Offset(92, 172), line);", "canvas.drawLine(const Offset(108, 180), const Offset(92, 190), line);")
+          sub(vs, "canvas.drawLine(const Offset(252, 180), const Offset(268, 172), line);", "canvas.drawLine(const Offset(252, 180), const Offset(268, 190), line);")
+
+          # ---- Charge level home screen widget ----
+          write(LIB + 'widget_data.dart', r"""import 'package:dartnissanconnect/dartnissanconnect.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          /// Saves the latest battery figures where the home screen widget reads them
+          class WidgetData {
+            static Future<void> save(NissanConnectBattery battery) async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setInt('widgetPercent', battery.batteryPercentage);
+              await prefs.setBool('widgetPlugged', battery.isConnected);
+              await prefs.setBool('widgetCharging', battery.isCharging);
+              await prefs.setInt('widgetTime', battery.dateTime.millisecondsSinceEpoch);
+            }
+
+            /// Reads the figure Nissan has stored; it never asks the car for a new one
+            static Future<void> refresh(List<NissanConnectVehicle> vehicles) async {
+              if (vehicles.isEmpty) return;
+              await save(await vehicles.first.requestBatteryStatus());
+            }
+          }
+          """)
+          bat = LIB + 'battery_latest.dart'
+          sub(bat, "import 'package:flutter/material.dart';", "import 'package:carwingsflutter/nissanconnect/widget_data.dart';\nimport 'package:flutter/material.dart';")
+          sub(bat, "    setState(() {\n      this._battery = battery;\n    });",
+              "    try {\n      await WidgetData.save(battery);\n    } catch (_) {}\n    setState(() {\n      this._battery = battery;\n    });")
+
+          bg = 'lib/background_service.dart'
+          sub(bg, "import 'package:carwingsflutter/nissanconnect/tyre_pressure.dart';",
+              "import 'package:carwingsflutter/nissanconnect/tyre_pressure.dart';\nimport 'package:carwingsflutter/nissanconnect/widget_data.dart';\nimport 'package:shared_preferences/shared_preferences.dart';")
+          sub(bg, "      if (task == 'tyreJob' || task == '2') {",
+              "      if (task == 'widgetJob' || task == '3') {\n        await WidgetData.refresh(nissanConnect.vehicles);\n        return true;\n      }\n      if (task == 'tyreJob' || task == '2') {")
+          sub(bg, "    await Workmanager().cancelAll();\n", "    await Workmanager().cancelAll();\n    await _registerWidgetJob(loginSettings);\n")
+          sub(bg, "  /// Starts or stops the background task to match the settings", """  static const _widgetJobSet = 'widgetJobSet';
+
+            /// Keeps the home screen widget figures up to date (reads stored figures only)
+            static Future<void> _registerWidgetJob(LoginSettings? loginSettings) async {
+              final prefs = await SharedPreferences.getInstance();
+              if (loginSettings == null) {
+                await prefs.setBool(_widgetJobSet, false);
+                return;
+              }
+              await Workmanager().registerPeriodicTask(
+                '3',
+                'widgetJob',
+                frequency: Duration(hours: 2),
+                inputData: {
+                  isWorld: loginSettings.region == CarwingsRegion.World,
+                  username: loginSettings.username,
+                  password: loginSettings.password,
+                  keepAlive: false,
+                },
+              );
+              await prefs.setBool(_widgetJobSet, true);
+            }
+
+            /// Called when the app opens; sets up the widget job once
+            static Future<void> ensureWidgetJob() async {
+              final prefs = await SharedPreferences.getInstance();
+              if (prefs.getBool(_widgetJobSet) ?? false) return;
+              await _registerWidgetJob(await PreferencesManager.getLoginSettings());
+            }
+
+            /// Starts or stops the background task to match the settings""")
+          sub(main, "    _initSelectedVehicle();\n\n    super.initState();",
+              "    _initSelectedVehicle();\n    BackgroundService.ensureWidgetJob().catchError((_) {});\n\n    super.initState();")
+          sub(main, "import 'package:carwingsflutter/app_logo.dart';", "import 'package:carwingsflutter/app_logo.dart';\nimport 'package:carwingsflutter/background_service.dart';")
+
+          write(RES + 'drawable/widget_bg.xml', """<?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android"
+              android:shape="rectangle">
+              <solid android:color="#FF0F4C5C" />
+              <corners android:radius="20dp" />
+          </shape>
+          """)
+          write(RES + 'layout/widget_charge.xml', """<?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/widget_root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/widget_bg"
+              android:gravity="center"
+              android:orientation="vertical"
+              android:padding="8dp">
+
+              <TextView
+                  android:id="@+id/widget_percent"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="--%"
+                  android:textColor="#FFFFFFFF"
+                  android:textSize="30sp"
+                  android:textStyle="bold" />
+
+              <TextView
+                  android:id="@+id/widget_status"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="Open the app"
+                  android:textColor="#FFFFFFFF"
+                  android:textSize="13sp" />
+
+              <TextView
+                  android:id="@+id/widget_time"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:textColor="#FFB0BEC5"
+                  android:textSize="10sp" />
+          </LinearLayout>
+          """)
+          write(RES + 'xml/charge_widget_info.xml', """<?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:initialLayout="@layout/widget_charge"
+              android:minHeight="70dp"
+              android:minWidth="110dp"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:widgetCategory="home_screen" />
+          """)
+          write('android/app/src/main/java/dk/kjeldsen/carwingsflutter/ChargeWidget.java', """package dk.kjeldsen.carwingsflutter;
+
+          import android.app.PendingIntent;
+          import android.appwidget.AppWidgetManager;
+          import android.appwidget.AppWidgetProvider;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.widget.RemoteViews;
+
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.Locale;
+
+          /** Shows the charge level saved by the app (Flutter shared preferences). */
+          public class ChargeWidget extends AppWidgetProvider {
+              private static final int GREEN = 0xFF66E070;
+              private static final int AMBER = 0xFFFFC107;
+              private static final int RED = 0xFFFF5252;
+
+              @Override
+              public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
+                  SharedPreferences prefs = context.getSharedPreferences(
+                          "FlutterSharedPreferences", Context.MODE_PRIVATE);
+                  long percent = -1;
+                  boolean plugged = false;
+                  boolean charging = false;
+                  long time = 0;
+                  try {
+                      percent = prefs.getLong("flutter.widgetPercent", -1);
+                      plugged = prefs.getBoolean("flutter.widgetPlugged", false);
+                      charging = prefs.getBoolean("flutter.widgetCharging", false);
+                      time = prefs.getLong("flutter.widgetTime", 0);
+                  } catch (Exception e) {
+                      percent = -1;
+                  }
+
+                  Intent launch = context.getPackageManager()
+                          .getLaunchIntentForPackage(context.getPackageName());
+                  PendingIntent open = PendingIntent.getActivity(context, 0, launch,
+                          PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+                  for (int id : ids) {
+                      RemoteViews views = new RemoteViews(
+                              context.getPackageName(), R.layout.widget_charge);
+                      if (percent < 0) {
+                          views.setTextViewText(R.id.widget_percent, "--%");
+                          views.setTextColor(R.id.widget_percent, 0xFFFFFFFF);
+                          views.setTextViewText(R.id.widget_status, "Open the app");
+                          views.setTextColor(R.id.widget_status, 0xFFFFFFFF);
+                          views.setTextViewText(R.id.widget_time, "");
+                      } else {
+                          int level = percent < 20 ? RED : (percent < 40 ? AMBER : GREEN);
+                          views.setTextViewText(R.id.widget_percent, percent + "%");
+                          views.setTextColor(R.id.widget_percent, level);
+                          String status = charging ? "Charging"
+                                  : (plugged ? "Plugged in" : "Not plugged in");
+                          int statusColour = charging ? GREEN : (plugged ? AMBER : RED);
+                          views.setTextViewText(R.id.widget_status, status);
+                          views.setTextColor(R.id.widget_status, statusColour);
+                          String when = time > 0
+                                  ? new SimpleDateFormat("EEE H:mm", Locale.getDefault())
+                                          .format(new Date(time))
+                                  : "";
+                          views.setTextViewText(R.id.widget_time, when);
+                      }
+                      views.setOnClickPendingIntent(R.id.widget_root, open);
+                      manager.updateAppWidget(id, views);
+                  }
+              }
+          }
+          """)
+          sub(manifest, "    </application>", """        <receiver android:name=".ChargeWidget"
+                            android:exported="true" android:label="MTC charge level">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+                      </intent-filter>
+                      <meta-data
+                              android:name="android.appwidget.provider"
+                              android:resource="@xml/charge_widget_info"/>
+                  </receiver>
+              </application>""")
+
+          sub('lib/background_service.dart', "import 'package:carwingsflutter/preferences_manager.dart';",
+              "import 'package:carwingsflutter/preferences_manager.dart';\nimport 'package:carwingsflutter/preferences_types.dart';")
+          sub(LIB + 'battery_latest.dart', "      await WidgetData.save(battery);", "      await WidgetData.save(battery!);")
+
+          # ---- Vehicle status moves onto the dashboard; daily and monthly cards go ----
+          import os
+          vs = LIB + 'vehicle_status_page.dart'
+          sub(vs, "class VehicleStatusPage extends StatefulWidget {\n  VehicleStatusPage(this.session);", "class VehicleStatusCard extends StatefulWidget {\n  VehicleStatusCard(this.session);")
+          sub(vs, "State<VehicleStatusPage> createState() => _VehicleStatusPageState();", "State<VehicleStatusCard> createState() => _VehicleStatusCardState();")
+          sub(vs, "class _VehicleStatusPageState extends State<VehicleStatusPage> {", "class _VehicleStatusCardState extends State<VehicleStatusCard> {")
+          cut(vs, "  @override\n  Widget build(BuildContext context) {\n    final doors = _doors;", "/// A simple car seen from above", r"""  void _padlockTap() {
+              final lock = _doors?['lockStatus'];
+              if (lock == 'unlocked') {
+                _lock();
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(lock == 'locked'
+                        ? 'The car is locked'
+                        : 'Lock status unknown')));
+              }
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final doors = _doors;
+              final lock = doors?['lockStatus'];
+              final updated = DateTime.tryParse('${doors?['lastUpdateTime']}');
+              final names = {
+                'doorStatusFrontLeft': 'Front left door',
+                'doorStatusFrontRight': 'Front right door',
+                'doorStatusRearLeft': 'Rear left door',
+                'doorStatusRearRight': 'Rear right door',
+                'hatchStatus': 'Boot',
+                if (doors?['engineHoodStatus'] != null) 'engineHoodStatus': 'Bonnet',
+              };
+              final open = [
+                for (final door in names.entries)
+                  if (doors?[door.key] == 'open') door.value
+              ];
+              final allShut = names.keys.every((key) => doors?[key] == 'closed');
+              final textColour =
+                  Theme.of(context).textTheme.bodyMedium?.color ?? Colors.grey;
+              final psi = [for (final wheel in _wheels) _psi(wheel)];
+              final limit = _recommended * 0.9;
+              final anyTyre = psi.any((value) => value != null);
+              final tyresLow = psi.any((value) => value != null && value < limit);
+
+              final title = lock == 'locked'
+                  ? 'Locked'
+                  : lock == 'unlocked'
+                      ? 'Unlocked'
+                      : 'Lock status unknown';
+              final titleColour = lock == 'locked'
+                  ? Colors.green
+                  : lock == 'unlocked'
+                      ? Colors.red
+                      : Colors.grey;
+              final detail = open.isNotEmpty
+                  ? 'OPEN: ${open.join(', ')}'
+                  : allShut
+                      ? 'Doors and boot closed'
+                      : 'Door status unknown';
+
+              return Card(
+                margin: const EdgeInsets.fromLTRB(8.0, 0.0, 8.0, 8.0),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 12.0),
+                  child: Column(
+                    children: [
+                      ListTile(
+                        title: Text(title,
+                            style: TextStyle(
+                                color: titleColour,
+                                fontSize: 18.0,
+                                fontWeight: FontWeight.bold)),
+                        isThreeLine: anyTyre,
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              detail,
+                              style: open.isNotEmpty
+                                  ? TextStyle(
+                                      color: Colors.orange, fontWeight: FontWeight.bold)
+                                  : null,
+                            ),
+                            if (anyTyre)
+                              Row(
+                                children: <Widget>[
+                                  Icon(
+                                    tyresLow ? Icons.warning_amber : Icons.check_circle,
+                                    size: 16.0,
+                                    color: tyresLow ? Colors.orange : Colors.green,
+                                  ),
+                                  const SizedBox(width: 4.0),
+                                  Text(
+                                    tyresLow
+                                        ? 'Tyre pressure LOW'
+                                        : 'Tyre pressure OK',
+                                    style: TextStyle(
+                                      color: tyresLow ? Colors.orange : Colors.green,
+                                      fontWeight: tyresLow
+                                          ? FontWeight.bold
+                                          : FontWeight.normal,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                          ],
+                        ),
+                        trailing: _loading
+                            ? SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator())
+                            : Text(updated == null
+                                ? ''
+                                : DateFormat('EEE H:mm').format(updated.toLocal())),
+                        onTap: _load,
+                      ),
+                      Center(
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: 260.0),
+                          child: AspectRatio(
+                            aspectRatio: 360 / 500,
+                            child: Stack(
+                              children: <Widget>[
+                                Positioned.fill(
+                                  child: CustomPaint(
+                                    painter: _CarPainter(doors, psi, limit, textColour),
+                                  ),
+                                ),
+                                Positioned.fill(
+                                  child: LayoutBuilder(
+                                    builder: (context, box) => Stack(
+                                      children: <Widget>[
+                                        Positioned(
+                                          left: box.maxWidth / 2 - 32,
+                                          top: box.maxHeight * 0.55 - 32,
+                                          width: 64,
+                                          height: 64,
+                                          child: GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: _padlockTap,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12.0),
+                        child: Text(
+                          _tyreNote.isNotEmpty
+                              ? _tyreNote
+                              : lock == 'unlocked'
+                                  ? 'Tap the red padlock to lock the car. Tyres: ${psiText(_recommended)} psi recommended, amber below ${psiText(limit)}.'
+                                  : anyTyre
+                                      ? 'Tyres: ${psiText(_recommended)} psi recommended, amber below ${psiText(limit)}.'
+                                      : 'No tyre pressures received.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 12.0, color: Colors.grey),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+
+          """)
+          os.remove(LIB + 'lock_status.dart')
+          sub(main, "import 'package:carwingsflutter/nissanconnect/lock_status.dart';", "import 'package:carwingsflutter/nissanconnect/vehicle_status_page.dart';")
+          sub(main, """                    if (widget.session.getAPIType() == API_TYPE.NISSANCONNECT)
+                                LockStatusBar(widget.session),
+                              WidgetAPIChooser.statisticsDailyCard(widget.session),
+                              WidgetAPIChooser.statisticsMonthlyCard(widget.session),
+          """, """                    if (widget.session.getAPIType() == API_TYPE.NISSANCONNECT)
+                                VehicleStatusCard(widget.session)
+                              else ...[
+                                WidgetAPIChooser.statisticsDailyCard(widget.session),
+                                WidgetAPIChooser.statisticsMonthlyCard(widget.session),
+                              ],
+          """)
+
+          # ---- Vehicle info: our name, editable model and registration ----
+          write(LIB + 'car_details.dart', r"""import 'package:shared_preferences/shared_preferences.dart';
+
+          class CarDetails {
+            static Future<String?> get(String key) async {
+              final prefs = await SharedPreferences.getInstance();
+              return prefs.getString(key);
+            }
+
+            static Future<void> set(String key, String value) async {
+              final prefs = await SharedPreferences.getInstance();
+              if (value.trim().isEmpty) {
+                await prefs.remove(key);
+              } else {
+                await prefs.setString(key, value.trim());
+              }
+            }
+          }
+          """)
+          write(LIB + 'vehicle_page.dart', r"""import 'package:carwingsflutter/nissanconnect/car_details.dart';
+          import 'package:carwingsflutter/nissanconnect/car_name.dart';
+          import 'package:carwingsflutter/safe_area_scaffold.dart';
+          import 'package:carwingsflutter/session.dart';
+          import 'package:flutter/material.dart';
+
+          class _VehiclePageState extends State<VehiclePage> {
+            String? _name;
+            String? _model;
+            String? _registration;
+
+            @override
+            void initState() {
+              super.initState();
+              _load();
+            }
+
+            Future<void> _load() async {
+              final name = await CarName.get();
+              final model = await CarDetails.get('carModel');
+              final registration = await CarDetails.get('carRegistration');
+              if (!mounted) return;
+              setState(() {
+                _name = name;
+                _model = model;
+                _registration = registration;
+              });
+            }
+
+            Future<void> _edit(String title, String? current,
+                Future<void> Function(String) save) async {
+              final controller = TextEditingController(text: current ?? '');
+              final value = await showDialog<String>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: Text(title),
+                  content: TextField(
+                    controller: controller,
+                    autofocus: true,
+                    textCapitalization: TextCapitalization.characters,
+                  ),
+                  actions: <Widget>[
+                    TextButton(
+                        onPressed: () => Navigator.pop(context), child: Text('Cancel')),
+                    TextButton(
+                        onPressed: () => Navigator.pop(context, controller.text),
+                        child: Text('Save')),
+                  ],
+                ),
+              );
+              if (value == null) return;
+              await save(value);
+              await _load();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final vehicle = widget.session.nissanConnect.vehicle;
+              return SafeAreaScaffold(
+                appBar: AppBar(title: Text("Vehicle info")),
+                body: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    ListTile(
+                      title: const Text('Name'),
+                      subtitle: Text(_name ?? vehicle.nickname),
+                      trailing: Icon(Icons.edit),
+                      onTap: () => _edit('Car name', _name, CarName.set),
+                    ),
+                    ListTile(
+                      title: Text('Model'),
+                      subtitle: Text(_model ?? vehicle.modelName),
+                      trailing: Icon(Icons.edit),
+                      onTap: () => _edit('Model', _model ?? vehicle.modelName,
+                          (value) => CarDetails.set('carModel', value)),
+                    ),
+                    ListTile(
+                      title: Text('Registration'),
+                      subtitle: Text(_registration ?? 'Tap to add'),
+                      trailing: Icon(Icons.edit),
+                      onTap: () => _edit('Registration number', _registration,
+                          (value) => CarDetails.set('carRegistration', value.toUpperCase())),
+                    ),
+                    ListTile(
+                      title: Text('VIN'),
+                      subtitle: SelectableText(vehicle.vin),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class VehiclePage extends StatefulWidget {
+            VehiclePage(this.session);
+
+            final Session session;
+
+            @override
+            _VehiclePageState createState() => _VehiclePageState();
+          }
+          """)
+          sub(main, "    Navigator.of(context).push(\n      MaterialPageRoute<Null>(\n        builder: (BuildContext context) {\n          return WidgetAPIChooser.vehiclePage(widget.session);\n        },\n      ),\n    );",
+              "    Navigator.of(context)\n        .push(\n      MaterialPageRoute<Null>(\n        builder: (BuildContext context) {\n          return WidgetAPIChooser.vehiclePage(widget.session);\n        },\n      ),\n    )\n        .then((_) {\n      if (mounted) setState(() {});\n    });")
+
+          # ---- Unlock PIN (Preferences) and long-press padlock to unlock ----
+          write(LIB + 'unlock_pin.dart', r"""import 'dart:math';
+
+          import 'package:flutter/material.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          /// A PIN kept on this phone that is needed before the car can be unlocked
+          class UnlockPin {
+            static const _hashKey = 'unlockPinHash';
+            static const _saltKey = 'unlockPinSalt';
+            static const _failsKey = 'unlockPinFails';
+            static const _blockedKey = 'unlockPinBlockedUntil';
+
+            static String _hash(String salt, String pin) {
+              var h = 0x811c9dc5;
+              for (var round = 0; round < 20000; round++) {
+                for (final c in '$salt:$pin:$round'.codeUnits) {
+                  h ^= c;
+                  h = (h * 0x01000193) & 0x7fffffffffffffff;
+                }
+              }
+              return h.toRadixString(16);
+            }
+
+            static Future<bool> isSet() async {
+              final prefs = await SharedPreferences.getInstance();
+              return prefs.getString(_hashKey) != null;
+            }
+
+            static Future<void> set(String pin) async {
+              final prefs = await SharedPreferences.getInstance();
+              final random = Random.secure();
+              final salt = List.generate(12, (_) => random.nextInt(36).toRadixString(36))
+                  .join();
+              await prefs.setString(_saltKey, salt);
+              await prefs.setString(_hashKey, _hash(salt, pin));
+              await prefs.remove(_failsKey);
+              await prefs.remove(_blockedKey);
+            }
+
+            static Future<void> clear() async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.remove(_hashKey);
+              await prefs.remove(_saltKey);
+            }
+
+            /// Minutes left if too many wrong tries, otherwise 0
+            static Future<int> blockedMinutes() async {
+              final prefs = await SharedPreferences.getInstance();
+              final until = prefs.getInt(_blockedKey) ?? 0;
+              final left = until - DateTime.now().millisecondsSinceEpoch;
+              return left <= 0 ? 0 : (left / 60000).ceil();
+            }
+
+            static Future<bool> check(String pin) async {
+              final prefs = await SharedPreferences.getInstance();
+              final salt = prefs.getString(_saltKey);
+              final hash = prefs.getString(_hashKey);
+              if (salt == null || hash == null) return false;
+              if (_hash(salt, pin) == hash) {
+                await prefs.remove(_failsKey);
+                return true;
+              }
+              final fails = (prefs.getInt(_failsKey) ?? 0) + 1;
+              if (fails >= 3) {
+                await prefs.setInt(_failsKey, 0);
+                await prefs.setInt(_blockedKey,
+                    DateTime.now().add(Duration(minutes: 5)).millisecondsSinceEpoch);
+              } else {
+                await prefs.setInt(_failsKey, fails);
+              }
+              return false;
+            }
+
+            /// Asks for the PIN; true only if it was right
+            static Future<bool> ask(BuildContext context, String title) async {
+              final blocked = await blockedMinutes();
+              if (blocked > 0) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                      content: Text('Too many wrong tries. Try again in $blocked min.')));
+                }
+                return false;
+              }
+              if (!context.mounted) return false;
+              final controller = TextEditingController();
+              final pin = await showDialog<String>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: Text(title),
+                  content: TextField(
+                    controller: controller,
+                    autofocus: true,
+                    obscureText: true,
+                    keyboardType: TextInputType.number,
+                    maxLength: 8,
+                    decoration: InputDecoration(labelText: 'Unlock PIN'),
+                  ),
+                  actions: <Widget>[
+                    TextButton(
+                        onPressed: () => Navigator.pop(context), child: Text('Cancel')),
+                    TextButton(
+                        onPressed: () => Navigator.pop(context, controller.text),
+                        child: Text('OK')),
+                  ],
+                ),
+              );
+              if (pin == null || pin.isEmpty) return false;
+              final ok = await check(pin);
+              if (!ok && context.mounted) {
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text('Wrong PIN')));
+              }
+              return ok;
+            }
+          }
+
+          class UnlockPinTile extends StatefulWidget {
+            @override
+            State<UnlockPinTile> createState() => _UnlockPinTileState();
+          }
+
+          class _UnlockPinTileState extends State<UnlockPinTile> {
+            bool _set = false;
+
+            @override
+            void initState() {
+              super.initState();
+              _load();
+            }
+
+            Future<void> _load() async {
+              final set = await UnlockPin.isSet();
+              if (mounted) setState(() => _set = set);
+            }
+
+            Future<String?> _newPin() async {
+              final first = TextEditingController();
+              final second = TextEditingController();
+              return showDialog<String>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: Text('New unlock PIN'),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      TextField(
+                        controller: first,
+                        autofocus: true,
+                        obscureText: true,
+                        keyboardType: TextInputType.number,
+                        maxLength: 8,
+                        decoration: InputDecoration(labelText: 'PIN (4 to 8 digits)'),
+                      ),
+                      TextField(
+                        controller: second,
+                        obscureText: true,
+                        keyboardType: TextInputType.number,
+                        maxLength: 8,
+                        decoration: InputDecoration(labelText: 'Repeat PIN'),
+                      ),
+                    ],
+                  ),
+                  actions: <Widget>[
+                    TextButton(
+                        onPressed: () => Navigator.pop(context), child: Text('Cancel')),
+                    TextButton(
+                        onPressed: () {
+                          final pin = first.text;
+                          if (pin.length >= 4 && pin == second.text) {
+                            Navigator.pop(context, pin);
+                          } else {
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                                content:
+                                    Text('PINs must match and be at least 4 digits')));
+                          }
+                        },
+                        child: Text('Save')),
+                  ],
+                ),
+              );
+            }
+
+            Future<void> _tap() async {
+              if (!_set) {
+                final pin = await _newPin();
+                if (pin != null) await UnlockPin.set(pin);
+                return _load();
+              }
+              final choice = await showDialog<String>(
+                context: context,
+                builder: (context) => SimpleDialog(
+                  title: Text('Unlock PIN'),
+                  children: <Widget>[
+                    SimpleDialogOption(
+                        onPressed: () => Navigator.pop(context, 'change'),
+                        child: Text('Change PIN')),
+                    SimpleDialogOption(
+                        onPressed: () => Navigator.pop(context, 'remove'),
+                        child: Text('Remove PIN (turns unlocking off)')),
+                  ],
+                ),
+              );
+              if (choice == null || !mounted) return;
+              if (!await UnlockPin.ask(context, 'Enter the current PIN')) return;
+              if (choice == 'remove') {
+                await UnlockPin.clear();
+              } else {
+                final pin = await _newPin();
+                if (pin != null) await UnlockPin.set(pin);
+              }
+              await _load();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return ListTile(
+                leading: Icon(Icons.pin),
+                title: Text('Unlock PIN'),
+                subtitle: Text(_set
+                    ? 'Set. Needed to unlock the car'
+                    : 'Not set. The car cannot be unlocked from the app'),
+                onTap: _tap,
+              );
+            }
+          }
+          """)
+          sub('lib/preferences_page.dart', "import 'package:carwingsflutter/nissanconnect/tyre_pressure.dart';",
+              "import 'package:carwingsflutter/nissanconnect/tyre_pressure.dart';\nimport 'package:carwingsflutter/nissanconnect/unlock_pin.dart';")
+          sub('lib/preferences_page.dart', "      if (widget.session.isWorld()) TyreAlertTile(),\n",
+              "      if (widget.session.isWorld()) TyreAlertTile(),\n      if (widget.session.isWorld()) UnlockPinTile(),\n")
+
+          vs = LIB + 'vehicle_status_page.dart'
+          sub(vs, "import 'package:carwingsflutter/nissanconnect/tyre_pressure.dart';",
+              "import 'package:carwingsflutter/nissanconnect/tyre_pressure.dart';\nimport 'package:carwingsflutter/nissanconnect/unlock_pin.dart';")
+          sub(vs, "  void _padlockTap() {", """  Future<void> _unlockRequest() async {
+              final lock = _doors?['lockStatus'];
+              if (lock != 'locked') {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(lock == 'unlocked'
+                        ? 'The car is already unlocked'
+                        : 'Lock status unknown')));
+                return;
+              }
+              if (!await UnlockPin.isSet()) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                      content: Text('Set an unlock PIN in Preferences first')));
+                }
+                return;
+              }
+              if (!mounted || !await UnlockPin.ask(context, 'Unlock the car?')) return;
+              setState(() => _loading = true);
+              var message = 'Unlock command sent. Status updated.';
+              try {
+                final sent = await widget.session.nissanConnect.vehicle
+                    .requestLockUnlock(lock: false);
+                if (!sent) message = 'Nissan did not accept the unlock command.';
+              } catch (e) {
+                message = 'Unlock command failed (${e.runtimeType}).';
+              }
+              await Future.delayed(const Duration(seconds: 12));
+              await _load();
+              if (mounted && _doors?['lockStatus'] != 'unlocked') {
+                message = '$message The car still reports locked.';
+              }
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+              }
+            }
+
+            void _padlockTap() {""")
+          sub(vs, "                                  onTap: _padlockTap,\n", "                                  onTap: _padlockTap,\n                                  onLongPress: _unlockRequest,\n")
+          sub(vs, "                        : anyTyre\n                            ? 'Tyres:", "                        : lock == 'locked'\n                            ? 'Long-press the padlock to unlock the car. Tyres: ${psiText(_recommended)} psi recommended, amber below ${psiText(limit)}.'\n                            : anyTyre\n                            ? 'Tyres:")
+
+          # ---- Tyres: keep the last good readings for when Nissan sends none ----
+          vs = LIB + 'vehicle_status_page.dart'
+          sub(vs, "import 'package:intl/intl.dart' show DateFormat;", "import 'package:intl/intl.dart' show DateFormat;\nimport 'package:shared_preferences/shared_preferences.dart';")
+          sub(vs, "  String _tyreNote = '';\n", "  String _tyreNote = '';\n  String _tyreStale = '';\n  List<double?>? _savedPsi;\n")
+          sub(vs, "    if (!mounted) return;\n    setState(() {\n      _recommended = recommended;", """    // Remember good readings; fall back to them when Nissan sends none
+              List<double?>? saved;
+              var stale = '';
+              try {
+                final prefs = await SharedPreferences.getInstance();
+                final fresh = [for (final w in _wheels) toPsi(tyres?['${w}Pressure'])];
+                if (fresh.any((v) => v != null)) {
+                  await prefs.setString('lastTyres',
+                      '${fresh.map((v) => v?.toStringAsFixed(1) ?? '').join(',')};${DateTime.now().millisecondsSinceEpoch}');
+                } else {
+                  final text = prefs.getString('lastTyres');
+                  var sent = '';
+                  if (tyres != null) {
+                    sent = tyres.entries
+                        .where((e) => '${e.key}'.toLowerCase().contains('pressure'))
+                        .map((e) => '${e.key}=${e.value}')
+                        .join(', ');
+                  }
+                  if (text != null) {
+                    final parts = text.split(';');
+                    saved = parts[0].split(',').map((e) => double.tryParse(e)).toList();
+                    final when = DateTime.fromMillisecondsSinceEpoch(int.parse(parts[1]));
+                    stale =
+                        'Nissan has sent no tyre pressures since ${DateFormat('EEE d MMM H:mm').format(when)}, so the last known figures are shown.${sent.isEmpty ? '' : ' (Nissan sent: $sent)'}';
+                  } else if (sent.isNotEmpty) {
+                    note = 'No tyre pressures received (Nissan sent: $sent).';
+                  }
+                }
+              } catch (_) {}
+              if (!mounted) return;
+              setState(() {
+                _savedPsi = saved;
+                _tyreStale = stale;
+                _recommended = recommended;""")
+          sub(vs, "  double? _psi(String wheel) => toPsi(_tyres?['${wheel}Pressure']);",
+              "  double? _psi(String wheel) {\n    final value = toPsi(_tyres?['${wheel}Pressure']);\n    if (value != null) return value;\n    final index = _wheels.indexOf(wheel);\n    final saved = _savedPsi;\n    return saved != null && index < saved.length ? saved[index] : null;\n  }")
+          sub(vs, "    final psi = [for (final wheel in _wheels) _psi(wheel)];\n", "    final psi = [for (final wheel in _wheels) _psi(wheel)];\n    final old = _tyreStale.isEmpty ? '' : ' (last known)';\n")
+          sub(vs, "'Tyre pressure LOW'", "'Tyre pressure LOW$old'")
+          sub(vs, "'Tyre pressure OK'", "'Tyre pressure OK$old'")
+          sub(vs, "                _tyreNote.isNotEmpty\n                    ? _tyreNote\n", "                _tyreStale.isNotEmpty\n                    ? _tyreStale\n                    : _tyreNote.isNotEmpty\n                    ? _tyreNote\n")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
