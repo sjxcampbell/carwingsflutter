@@ -4094,6 +4094,232 @@ jobs:
                       })""")
           sub(cp, "                    max: 26,\n", "                    max: 26,\n                    onChangeEnd: (value) =>\n                        WidgetData.saveTarget(value.toInt()),\n")
 
+          # ---- Climate widget: ON/OFF wording and colours, centred text, fuller layout; fix target showing 21 ----
+          cp = LIB + 'climate_control_page.dart'
+          sub(cp, """                WidgetData.saveClimate(
+                              on: hvac.isRunning,
+                              cabin: hvac.cabinTemperature,
+                              target: _sliderDesiredCabinTemperature.toInt());
+          """, """                WidgetData.loadTarget().then((saved) => WidgetData.saveClimate(
+                              on: hvac.isRunning,
+                              cabin: hvac.cabinTemperature,
+                              target: saved ?? -1));
+          """)
+          cw = JAVA + 'ClimateStatusWidget.java'
+          sub(cw, "private static final int GREEN = 0xFF66E070;", "private static final int GREEN = 0xFFA7E05B;")
+          cut(cw, "        String status;\n", "        String cabinText", r'''        String status;
+                  String since = "";
+                  int fanColour;
+                  if (time == 0) {
+                      status = "Open Climate in the app";
+                      fanColour = GREY;
+                  } else if (on && start > 0 && now - start > ON_LIMIT) {
+                      status = "STATUS UNKNOWN";
+                      fanColour = GREY;
+                  } else if (on) {
+                      status = "ON";
+                      if (start > 0) since = "since " + clock.format(new Date(start));
+                      fanColour = GREEN;
+                  } else {
+                      status = "OFF";
+                      fanColour = GREY;
+                  }
+          ''')
+          sub(cw, "            views.setTextColor(R.id.climate_status, fanColour == GREEN ? GREEN : 0xFFFFFFFF);\n",
+              """            views.setTextColor(R.id.climate_status, time == 0 ? 0xFFFFFFFF : fanColour);
+                      views.setTextViewText(R.id.climate_since, since);
+                      views.setViewVisibility(R.id.climate_since,
+                              since.isEmpty() ? View.GONE : View.VISIBLE);
+          """)
+          sub(cw, "import android.content.SharedPreferences;\n", "import android.content.SharedPreferences;\nimport android.view.View;\n")
+
+          write(ANDROID_RES + 'layout/widget_climate.xml', r'''<?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/climate_root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/widget_bg"
+              android:padding="8dp">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:gravity="center"
+                  android:orientation="horizontal">
+
+                  <ImageView
+                      android:id="@+id/climate_fan"
+                      android:layout_width="64dp"
+                      android:layout_height="64dp"
+                      android:scaleType="fitCenter"
+                      android:src="@drawable/widget_fan" />
+
+                  <LinearLayout
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="16dp"
+                      android:gravity="center_horizontal"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:id="@+id/climate_status"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:text="Open Climate in the app"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="22sp"
+                          android:textStyle="bold" />
+
+                      <TextView
+                          android:id="@+id/climate_since"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:textColor="#FFB0BEC5"
+                          android:textSize="11sp" />
+
+                      <TextView
+                          android:id="@+id/climate_cabin"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="15sp" />
+
+                      <TextView
+                          android:id="@+id/climate_target"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="15sp" />
+
+                      <TextView
+                          android:id="@+id/climate_time"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:textColor="#FFB0BEC5"
+                          android:textSize="10sp" />
+                  </LinearLayout>
+              </LinearLayout>
+
+              <ImageView
+                  android:layout_width="20dp"
+                  android:layout_height="20dp"
+                  android:layout_gravity="top|end"
+                  android:src="@mipmap/ic_launcher" />
+          </FrameLayout>
+          ''')
+
+          # ---- Climate widget: compact 2x1 size like the battery widget ----
+          sub(cw, "status = \"STATUS UNKNOWN\";", "status = \"UNKNOWN\";")
+          sub(cw, "status = \"Open Climate in the app\";", "status = \"Open Climate\";")
+          sub(cw, """            views.setTextViewText(R.id.climate_since, since);
+                      views.setViewVisibility(R.id.climate_since,
+                              since.isEmpty() ? View.GONE : View.VISIBLE);
+          """, """            views.setViewVisibility(R.id.climate_since, View.GONE);
+          """)
+          sub(cw, "views.setTextViewText(R.id.climate_time, when);",
+              "views.setTextViewText(R.id.climate_time, since.isEmpty() ? when : since);")
+
+          write(ANDROID_RES + 'layout/widget_climate.xml', r'''<?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/climate_root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/widget_bg"
+              android:padding="8dp">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:gravity="center"
+                  android:orientation="horizontal">
+
+                  <ImageView
+                      android:id="@+id/climate_fan"
+                      android:layout_width="40dp"
+                      android:layout_height="40dp"
+                      android:scaleType="fitCenter"
+                      android:src="@drawable/widget_fan" />
+
+                  <LinearLayout
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="10dp"
+                      android:gravity="center_horizontal"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:id="@+id/climate_status"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:text="Open Climate"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="15sp"
+                          android:textStyle="bold" />
+
+                      <TextView
+                          android:id="@+id/climate_since"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:visibility="gone" />
+
+                      <TextView
+                          android:id="@+id/climate_cabin"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="12sp" />
+
+                      <TextView
+                          android:id="@+id/climate_target"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="12sp" />
+
+                      <TextView
+                          android:id="@+id/climate_time"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:textColor="#FFB0BEC5"
+                          android:textSize="10sp" />
+                  </LinearLayout>
+              </LinearLayout>
+
+              <ImageView
+                  android:layout_width="16dp"
+                  android:layout_height="16dp"
+                  android:layout_gravity="top|start"
+                  android:src="@mipmap/ic_launcher" />
+          </FrameLayout>
+          ''')
+          write(ANDROID_RES + 'xml/climate_status_widget_info.xml', r'''<?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:initialLayout="@layout/widget_climate"
+              android:minHeight="70dp"
+              android:minWidth="150dp"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:widgetCategory="home_screen" />
+          ''')
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
