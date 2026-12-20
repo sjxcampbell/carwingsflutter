@@ -5565,6 +5565,262 @@ jobs:
                         ),
           """)
 
+          # ---- Range wording, custom colour, bigger ring and padlock row, hourly widget check ----
+          bl = LIB + 'battery_latest.dart'
+          sub(bl, "              Text('Ideal Range', style: TextStyle(color: Colors.white)),",
+              "              Text('Ideal Range (${_generalSettings.useMiles ? 'miles' : 'km'})',\n                  style: TextStyle(color: Colors.white)),")
+          sub(bl, "                    '${_generalSettings.useMiles ? cruisingRangeAcOffMiles : cruisingRangeAcOffKm}',",
+              "                    '${_generalSettings.useMiles ? cruisingRangeAcOffMiles : cruisingRangeAcOffKm}'\n                        .replaceAll(' mi', '')\n                        .replaceAll(' km', ''),")
+          sub(bl, "                        '${_generalSettings.useMiles ? cruisingRangeAcOnMiles : cruisingRangeAcOnKm}',",
+              "                        '${_generalSettings.useMiles ? cruisingRangeAcOnMiles : cruisingRangeAcOnKm}'\n                            .replaceAll(' mi', '')\n                            .replaceAll(' km', ''),")
+          sub(bl, "                        ' AC',", "                        ' (AC)',")
+
+          # custom colour
+          write('lib/custom_theme.dart', """import 'package:flutter/material.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          final ValueNotifier<Color> customThemeColor =
+              ValueNotifier<Color>(Color(0xFF00796B));
+
+          class CustomTheme {
+            static const _key = 'customThemeColor';
+
+            static Future<void> load() async {
+              final prefs = await SharedPreferences.getInstance();
+              final value = prefs.getInt(_key);
+              if (value != null) customThemeColor.value = Color(value);
+            }
+
+            static Future<void> save(Color color) async {
+              final prefs = await SharedPreferences.getInstance();
+              // ignore: deprecated_member_use
+              await prefs.setInt(_key, color.value);
+              customThemeColor.value = color;
+            }
+
+            /// Three sliders and a swatch. Returns the chosen colour, or null if cancelled.
+            static Future<Color?> pick(BuildContext context) {
+              final start = HSVColor.fromColor(customThemeColor.value);
+              double hue = start.hue;
+              double saturation = start.saturation.clamp(0.35, 1.0).toDouble();
+              double value = start.value.clamp(0.30, 0.75).toDouble();
+              return showDialog<Color>(
+                context: context,
+                builder: (dialog) => StatefulBuilder(
+                  builder: (context, setState) {
+                    final color = HSVColor.fromAHSV(1.0, hue, saturation, value).toColor();
+                    return AlertDialog(
+                      title: Text('Custom colour'),
+                      content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Container(
+                            height: 56,
+                            alignment: Alignment.center,
+                            color: color,
+                            child: Text('Sample text',
+                                style: TextStyle(color: Colors.white, fontSize: 18)),
+                          ),
+                          Text('Colour'),
+                          Slider(
+                            min: 0,
+                            max: 360,
+                            value: hue,
+                            onChanged: (v) => setState(() => hue = v),
+                          ),
+                          Text('Strength'),
+                          Slider(
+                            min: 0.35,
+                            max: 1.0,
+                            value: saturation,
+                            onChanged: (v) => setState(() => saturation = v),
+                          ),
+                          Text('Darkness'),
+                          Slider(
+                            min: 0.30,
+                            max: 0.75,
+                            value: value,
+                            onChanged: (v) => setState(() => value = v),
+                          ),
+                        ],
+                      ),
+                      actions: <Widget>[
+                        TextButton(
+                            onPressed: () => Navigator.pop(dialog),
+                            child: Text('Cancel')),
+                        TextButton(
+                            onPressed: () => Navigator.pop(dialog, color),
+                            child: Text('Use')),
+                      ],
+                    );
+                  },
+                ),
+              );
+            }
+          }
+          """)
+          sub('lib/preferences_types.dart', "enum ThemeColor { standard, green, red, purple, dark, amoledDark }",
+              "enum ThemeColor { standard, green, red, purple, dark, amoledDark, custom }")
+          sub('lib/main.dart', "import 'package:carwingsflutter/login_page.dart';",
+              "import 'package:carwingsflutter/custom_theme.dart';\nimport 'package:carwingsflutter/login_page.dart';")
+          sub('lib/main.dart', "  Setting _configuration = Setting(theme: ThemeColor.standard);\n", """  @override
+            void initState() {
+              super.initState();
+              CustomTheme.load();
+              customThemeColor.addListener(_customColourChanged);
+            }
+
+            void _customColourChanged() {
+              if (mounted) setState(() {});
+            }
+
+            @override
+            void dispose() {
+              customThemeColor.removeListener(_customColourChanged);
+              super.dispose();
+            }
+
+            Setting _configuration = Setting(theme: ThemeColor.standard);
+          """)
+          sub('lib/main.dart', "      case ThemeColor.purple:\n        return ThemeData(colorSchemeSeed: Colors.purple);\n",
+              "      case ThemeColor.purple:\n        return ThemeData(colorSchemeSeed: Colors.purple);\n      case ThemeColor.custom:\n        return ThemeData(colorSchemeSeed: customThemeColor.value);\n")
+          sub('lib/preferences_page.dart', "import 'package:carwingsflutter/nissanconnect/low_charge.dart';",
+              "import 'package:carwingsflutter/custom_theme.dart';\nimport 'package:carwingsflutter/nissanconnect/low_charge.dart';")
+          sub('lib/preferences_page.dart', """            onTap: () {
+                        _handleThemeChanged(ThemeColor.amoledDark);
+                      },
+                    ),
+                  ],""", """            onTap: () {
+                        _handleThemeChanged(ThemeColor.amoledDark);
+                      },
+                    ),
+                    ListTile(
+                      title: Text("Custom colour"),
+                      subtitle: ValueListenableBuilder<Color>(
+                        valueListenable: customThemeColor,
+                        builder: (context, color, _) => Container(
+                          decoration: BoxDecoration(
+                            border: Border.all(color: color, width: 20.0),
+                          ),
+                        ),
+                      ),
+                      onTap: () async {
+                        final color = await CustomTheme.pick(context);
+                        if (color == null) return;
+                        await CustomTheme.save(color);
+                        _handleThemeChanged(ThemeColor.custom);
+                      },
+                    ),
+                  ],""")
+
+          # hourly widget check
+          bs = 'lib/background_service.dart'
+          sub(bs, "      frequency: Duration(hours: 2),", "      frequency: Duration(hours: 1),")
+          sub(bs, "    if (prefs.getBool('scheduleV3') ?? false) return;", "    if (prefs.getBool('scheduleV4') ?? false) return;")
+          sub(bs, "    await prefs.setBool('scheduleV3', true);", "    await prefs.setBool('scheduleV4', true);")
+
+          # battery widget: bigger ring on the left, bigger centred padlock row
+          write(ANDROID_RES + 'layout/widget_charge.xml', r'''<?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/widget_root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/widget_bg"
+              android:padding="6dp">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:layout_marginStart="10dp"
+                  android:layout_marginBottom="20dp"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal">
+
+                  <FrameLayout
+                      android:layout_width="54dp"
+                      android:layout_height="54dp">
+
+                      <ImageView
+                          android:id="@+id/widget_ring"
+                          android:layout_width="match_parent"
+                          android:layout_height="match_parent"
+                          android:scaleType="fitCenter" />
+
+                      <TextView
+                          android:id="@+id/widget_percent"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_gravity="center"
+                          android:includeFontPadding="false"
+                          android:text="--"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="15sp"
+                          android:textStyle="bold" />
+                  </FrameLayout>
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="6dp"
+                      android:layout_weight="1"
+                      android:gravity="center_horizontal"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:id="@+id/widget_status"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:text="Open the app"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="12sp"
+                          android:textStyle="bold" />
+
+                      <TextView
+                          android:id="@+id/widget_time"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:textColor="#FFB0BEC5"
+                          android:textSize="10sp" />
+                  </LinearLayout>
+              </LinearLayout>
+
+              <ImageView
+                  android:layout_width="16dp"
+                  android:layout_height="16dp"
+                  android:layout_gravity="top|start"
+                  android:src="@mipmap/ic_launcher" />
+
+              <LinearLayout
+                  android:id="@+id/widget_lock_row"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="bottom|center_horizontal"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal"
+                  android:visibility="gone">
+
+                  <ImageView
+                      android:id="@+id/widget_lock"
+                      android:layout_width="16dp"
+                      android:layout_height="16dp" />
+
+                  <TextView
+                      android:id="@+id/widget_lock_text"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="5dp"
+                      android:includeFontPadding="false"
+                      android:textColor="#FFFFFFFF"
+                      android:textSize="12sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+          </FrameLayout>
+          ''')
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
