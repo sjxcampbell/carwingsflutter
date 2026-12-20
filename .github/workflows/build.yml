@@ -5414,6 +5414,157 @@ jobs:
           sub(bs, "    if (prefs.getBool('scheduleV2') ?? false) return;\n    await sync();\n    await prefs.setBool('scheduleV2', true);",
               "    if (prefs.getBool('scheduleV3') ?? false) return;\n    try {\n      await LowCharge.requestPermission();\n    } catch (_) {}\n    await sync();\n    await prefs.setBool('scheduleV3', true);")
 
+          # ---- Charging times from two editable rates; "Battery level" wording ----
+          write(LIB + 'charge_rates.dart', """import 'package:flutter/material.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          /// Charging speed as percent of the battery per hour, for the two chargers
+          class ChargeRates {
+            static const defaultNissan = 6.0;
+            static const defaultOutside = 16.5;
+            static const _nissan = 'rateNissan';
+            static const _outside = 'rateOutside';
+
+            static Future<List<double>> get() async {
+              final prefs = await SharedPreferences.getInstance();
+              return [
+                prefs.getDouble(_nissan) ?? defaultNissan,
+                prefs.getDouble(_outside) ?? defaultOutside,
+              ];
+            }
+
+            static Future<void> set(bool nissan, double value) async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setDouble(nissan ? _nissan : _outside, value);
+            }
+
+            static String text(double rate) =>
+                rate % 1 == 0 ? rate.toInt().toString() : rate.toStringAsFixed(1);
+          }
+
+          class ChargeRateTile extends StatefulWidget {
+            ChargeRateTile(this.nissan);
+
+            final bool nissan;
+
+            @override
+            State<ChargeRateTile> createState() => _ChargeRateTileState();
+          }
+
+          class _ChargeRateTileState extends State<ChargeRateTile> {
+            double _rate = 0;
+
+            @override
+            void initState() {
+              super.initState();
+              _load();
+            }
+
+            Future<void> _load() async {
+              final rates = await ChargeRates.get();
+              if (mounted) setState(() => _rate = rates[widget.nissan ? 0 : 1]);
+            }
+
+            Future<void> _edit() async {
+              final controller = TextEditingController(text: ChargeRates.text(_rate));
+              final value = await showDialog<double>(
+                context: context,
+                builder: (dialog) => AlertDialog(
+                  title: Text('Percent of battery per hour'),
+                  content: TextField(
+                    controller: controller,
+                    autofocus: true,
+                    keyboardType: TextInputType.numberWithOptions(decimal: true),
+                  ),
+                  actions: <Widget>[
+                    TextButton(
+                        onPressed: () => Navigator.pop(dialog), child: Text('Cancel')),
+                    TextButton(
+                        onPressed: () => Navigator.pop(dialog,
+                            double.tryParse(controller.text.replaceAll(',', '.'))),
+                        child: Text('Save')),
+                  ],
+                ),
+              );
+              if (value == null || value < 1 || value > 50) return;
+              await ChargeRates.set(widget.nissan, value);
+              await _load();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return ListTile(
+                leading: Icon(widget.nissan ? Icons.power : Icons.ev_station),
+                title: Text(widget.nissan ? 'Nissan charger rate' : 'Outside charger rate'),
+                subtitle: Text(
+                    '${ChargeRates.text(_rate)}% per hour (about ${(_rate * 0.4).toStringAsFixed(1)} kW). Used for the time to full.'),
+                onTap: _edit,
+              );
+            }
+          }
+          """)
+          prefs = 'lib/preferences_page.dart'
+          sub(prefs, "import 'package:carwingsflutter/nissanconnect/low_charge.dart';",
+              "import 'package:carwingsflutter/nissanconnect/low_charge.dart';\nimport 'package:carwingsflutter/nissanconnect/charge_rates.dart';")
+          sub(prefs, "      if (widget.session.isWorld()) TyrePressureTile(),\n",
+              "      if (widget.session.isWorld()) TyrePressureTile(),\n      if (widget.session.isWorld()) ChargeRateTile(true),\n      if (widget.session.isWorld()) ChargeRateTile(false),\n")
+
+          bl = LIB + 'battery_latest.dart'
+          sub(bl, "import 'package:carwingsflutter/nissanconnect/widget_data.dart';",
+              "import 'package:carwingsflutter/nissanconnect/widget_data.dart';\nimport 'package:carwingsflutter/nissanconnect/charge_rates.dart';")
+          sub(bl, "                          'Battery SOC',", "                          'Battery level',")
+          sub(bl, "  Widget _plug() {", """  Widget _fullTime(String label, double level, double rate, bool bold) {
+              String value;
+              if (level >= 99.5) {
+                value = 'Full';
+              } else if (rate <= 0) {
+                value = '-';
+              } else {
+                final minutes = (((100 - level) / rate) * 12).round() * 5;
+                value = '${minutes ~/ 60}h ${minutes % 60}m';
+              }
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text('$label  ', style: TextStyle(color: Colors.white, fontSize: 12.0)),
+                  Text(
+                    value,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 15.0,
+                      fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+                    ),
+                  ),
+                ],
+              );
+            }
+
+            Widget _plug() {""")
+          cut(bl, '              Text("Charging Times", style: TextStyle(color: Colors.white)),\n',
+              "            ],\n          ),\n        ],\n      ),\n    );\n  }\n\n  @override\n  Widget build(BuildContext context) {\n    return Container(",
+              """              Text('Time to full (about)', style: TextStyle(color: Colors.white)),
+                        FutureBuilder<List<double>>(
+                          future: ChargeRates.get(),
+                          initialData: [
+                            ChargeRates.defaultNissan,
+                            ChargeRates.defaultOutside
+                          ],
+                          builder: (context, snapshot) {
+                            final level = double.tryParse(
+                                    batteryPercentage.replaceAll('%', '')) ??
+                                0.0;
+                            final rates = snapshot.data!;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: <Widget>[
+                                _fullTime('Nissan charger', level, rates[0], isCharging),
+                                _fullTime('Outside charger', level, rates[1], false),
+                              ],
+                            );
+                          },
+                        ),
+          """)
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
