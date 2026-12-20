@@ -4840,6 +4840,580 @@ jobs:
           sub(vs, "      _tyreNote = note;\n      _loading = false;\n    });\n  }\n",
               "      _tyreNote = note;\n      _loading = false;\n    });\n    WidgetData.saveLock(doors?['lockStatus']?.toString());\n  }\n")
 
+          # ---- Overnight battery refresh (23:50, 05:35, 07:30) with optional "not charging" alert; off by default ----
+          write(LIB + 'charge_refresh.dart', """import 'package:carwingsflutter/background_service.dart';
+          import 'package:carwingsflutter/nissanconnect/low_charge.dart';
+          import 'package:carwingsflutter/nissanconnect/widget_data.dart';
+          import 'package:dartnissanconnect/dartnissanconnect.dart';
+          import 'package:flutter/material.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          /// Asks the car for a fresh battery reading at set times (it wakes the car briefly)
+          class ChargeRefresh {
+            static const _enabled = 'chargeRefreshEnabled';
+            static const _notify = 'chargeNotifyEnabled';
+
+            /// hour, minute, whether the not-charging alert applies
+            static const slots = [
+              [23, 50, 1],
+              [5, 35, 0],
+              [7, 30, 0],
+            ];
+
+            static Future<SharedPreferences> _prefs() async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.reload();
+              return prefs;
+            }
+
+            static Future<bool> isEnabled() async =>
+                (await _prefs()).getBool(_enabled) ?? false;
+
+            static Future<bool> notifyEnabled() async =>
+                (await _prefs()).getBool(_notify) ?? false;
+
+            static Future<void> setEnabled(bool value) async =>
+                (await _prefs()).setBool(_enabled, value);
+
+            static Future<void> setNotify(bool value) async =>
+                (await _prefs()).setBool(_notify, value);
+
+            /// Time until the next occurrence of hour:minute
+            static Duration until(int hour, int minute) {
+              final now = DateTime.now();
+              var next = DateTime(now.year, now.month, now.day, hour, minute);
+              if (!next.isAfter(now.add(Duration(minutes: 1)))) {
+                next = next.add(Duration(days: 1));
+              }
+              return next.difference(now);
+            }
+
+            static Future<void> run(
+                List<NissanConnectVehicle> vehicles, bool checkCharging) async {
+              if (vehicles.isEmpty || !await isEnabled()) return;
+              final vehicle = vehicles.first;
+              try {
+                await vehicle.requestBatteryStatusRefresh();
+              } catch (_) {}
+              await WidgetData.refresh(vehicles);
+              if (!checkCharging || !await notifyEnabled()) return;
+              final battery = await vehicle.requestBatteryStatus();
+              if (battery.isCharging) return;
+              await LowCharge.notify(
+                  'Car is not charging',
+                  battery.isConnected
+                      ? 'The car is plugged in but not charging (${battery.batteryPercentage}%).'
+                      : 'The car does not look plugged in (${battery.batteryPercentage}%).',
+                  id: 5,
+                  channel: 'charge_check',
+                  channelName: 'Overnight charge check');
+            }
+          }
+
+          class ChargeRefreshTile extends StatefulWidget {
+            @override
+            State<ChargeRefreshTile> createState() => _ChargeRefreshTileState();
+          }
+
+          class _ChargeRefreshTileState extends State<ChargeRefreshTile> {
+            bool _on = false;
+            bool _notify = false;
+
+            @override
+            void initState() {
+              super.initState();
+              ChargeRefresh.isEnabled().then((on) {
+                if (mounted) setState(() => _on = on);
+              });
+              ChargeRefresh.notifyEnabled().then((on) {
+                if (mounted) setState(() => _notify = on);
+              });
+            }
+
+            Future<void> _toggle(bool value) async {
+              setState(() => _on = value);
+              if (value && _notify) await LowCharge.requestPermission();
+              await ChargeRefresh.setEnabled(value);
+              await BackgroundService.sync();
+            }
+
+            Future<void> _toggleNotify(bool value) async {
+              setState(() => _notify = value);
+              if (value) await LowCharge.requestPermission();
+              await ChargeRefresh.setNotify(value);
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Column(
+                children: <Widget>[
+                  SwitchListTile(
+                    title: Text('Overnight battery refresh'),
+                    subtitle: Text(
+                        'At 23:50, 05:35 and 07:30 asks the car for a fresh reading. This wakes the car briefly, so use it only while it is on charge.'),
+                    value: _on,
+                    onChanged: _toggle,
+                  ),
+                  if (_on)
+                    SwitchListTile(
+                      title: Text('Alert if not charging at 23:50'),
+                      subtitle: Text('Notifies if the car is not charging or not plugged in'),
+                      value: _notify,
+                      onChanged: _toggleNotify,
+                    ),
+                ],
+              );
+            }
+          }
+          """)
+          prefs = 'lib/preferences_page.dart'
+          sub(prefs, "import 'package:carwingsflutter/nissanconnect/low_charge.dart';",
+              "import 'package:carwingsflutter/nissanconnect/low_charge.dart';\nimport 'package:carwingsflutter/nissanconnect/charge_refresh.dart';")
+          sub(prefs, "      if (widget.session.isWorld()) NightLockTile(),\n",
+              "      if (widget.session.isWorld()) NightLockTile(),\n      if (widget.session.isWorld()) ChargeRefreshTile(),\n")
+          bs = 'lib/background_service.dart'
+          sub(bs, "import 'package:carwingsflutter/nissanconnect/low_charge.dart';",
+              "import 'package:carwingsflutter/nissanconnect/charge_refresh.dart';\nimport 'package:carwingsflutter/nissanconnect/low_charge.dart';")
+          sub(bs, "      if (task == 'nightLockJob' || task == '4') {", """      if (task == 'chargeRefresh0' || task == '5') {
+                  await ChargeRefresh.run(nissanConnect.vehicles, true);
+                  return true;
+                }
+                if (task == 'chargeRefresh1' || task == '6' || task == 'chargeRefresh2' || task == '7') {
+                  await ChargeRefresh.run(nissanConnect.vehicles, false);
+                  return true;
+                }
+                if (task == 'nightLockJob' || task == '4') {""")
+          sub(bs, "    final night = await NightLock.isEnabled();\n",
+              "    final night = await NightLock.isEnabled();\n    final refresh = await ChargeRefresh.isEnabled();\n")
+          sub(bs, "    if (loginSettings != null && night) {", """    if (loginSettings != null && refresh) {
+                for (var i = 0; i < ChargeRefresh.slots.length; i++) {
+                  final slot = ChargeRefresh.slots[i];
+                  await Workmanager().registerPeriodicTask(
+                    '${5 + i}',
+                    'chargeRefresh$i',
+                    frequency: Duration(hours: 24),
+                    initialDelay: ChargeRefresh.until(slot[0], slot[1]),
+                    inputData: {
+                      isWorld: loginSettings.region == CarwingsRegion.World,
+                      username: loginSettings.username,
+                      password: loginSettings.password,
+                      keepAlive: false,
+                    },
+                  );
+                }
+              }
+
+              if (loginSettings != null && night) {""")
+
+          # ---- Refresh times 19:15 / 23:50 / 06:00, alert only if plugged in but not charging, holiday mode, tidier battery widget ----
+          write(LIB + 'holiday.dart', """import 'package:flutter/material.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          /// Pauses the scheduled wake-ups and charge alerts until a chosen date
+          class Holiday {
+            static const _key = 'holidayUntil';
+
+            static Future<DateTime?> until() async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.reload();
+              final ms = prefs.getInt(_key);
+              if (ms == null) return null;
+              final date = DateTime.fromMillisecondsSinceEpoch(ms);
+              return date.isAfter(DateTime.now()) ? date : null;
+            }
+
+            static Future<bool> isActive() async => (await until()) != null;
+
+            static Future<void> set(DateTime? date) async {
+              final prefs = await SharedPreferences.getInstance();
+              if (date == null) {
+                await prefs.remove(_key);
+              } else {
+                await prefs.setInt(_key, date.millisecondsSinceEpoch);
+              }
+            }
+
+            static String text(DateTime date) {
+              const months = [
+                'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+              ];
+              return '${date.day} ${months[date.month - 1]}';
+            }
+          }
+
+          class HolidayTile extends StatefulWidget {
+            @override
+            State<HolidayTile> createState() => _HolidayTileState();
+          }
+
+          class _HolidayTileState extends State<HolidayTile> {
+            DateTime? _until;
+
+            @override
+            void initState() {
+              super.initState();
+              _load();
+            }
+
+            Future<void> _load() async {
+              final until = await Holiday.until();
+              if (mounted) setState(() => _until = until);
+            }
+
+            Future<void> _tap() async {
+              if (_until != null) {
+                final off = await showDialog<bool>(
+                  context: context,
+                  builder: (dialog) => AlertDialog(
+                    title: Text('Turn off holiday mode?'),
+                    content: Text(
+                        'The overnight refreshes and charge alerts will start again.'),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(dialog, false),
+                          child: Text('Keep on')),
+                      TextButton(
+                          onPressed: () => Navigator.pop(dialog, true),
+                          child: Text('Turn off')),
+                    ],
+                  ),
+                );
+                if (off == true) {
+                  await Holiday.set(null);
+                  await _load();
+                }
+                return;
+              }
+              final now = DateTime.now();
+              final date = await showDatePicker(
+                context: context,
+                helpText: 'Back home on',
+                initialDate: now.add(Duration(days: 7)),
+                firstDate: now.add(Duration(days: 1)),
+                lastDate: now.add(Duration(days: 120)),
+              );
+              if (date == null) return;
+              await Holiday.set(DateTime(date.year, date.month, date.day, 23, 59));
+              await _load();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return ListTile(
+                leading: const Icon(Icons.beach_access),
+                title: const Text('Holiday mode'),
+                subtitle: Text(_until == null
+                    ? 'Off'
+                    : 'On until ${Holiday.text(_until!)}. No wake-ups or charge alerts.'),
+                onTap: _tap,
+              );
+            }
+          }
+          """)
+          sub(main, "import 'package:carwingsflutter/widget_action.dart';",
+              "import 'package:carwingsflutter/widget_action.dart';\nimport 'package:carwingsflutter/nissanconnect/holiday.dart';")
+          sub(main, """            title: const Text('Preferences'),
+                      onTap: _openPreferencesPage,
+                    ),
+          """, """            title: const Text('Preferences'),
+                      onTap: _openPreferencesPage,
+                    ),
+                    HolidayTile(),
+          """)
+          sub(main, "    BackgroundService.ensureWidgetJob().catchError((_) {});\n",
+              "    BackgroundService.ensureWidgetJob().catchError((_) {});\n    BackgroundService.migrate().catchError((_) {});\n")
+
+          write(LIB + 'charge_refresh.dart', """import 'package:carwingsflutter/background_service.dart';
+          import 'package:carwingsflutter/nissanconnect/holiday.dart';
+          import 'package:carwingsflutter/nissanconnect/low_charge.dart';
+          import 'package:carwingsflutter/nissanconnect/widget_data.dart';
+          import 'package:dartnissanconnect/dartnissanconnect.dart';
+          import 'package:flutter/material.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          /// Asks the car for a fresh battery reading at set times (it wakes the car briefly)
+          class ChargeRefresh {
+            static const _enabled = 'chargeRefreshEnabled';
+            static const _notify = 'chargeNotifyEnabled';
+
+            /// Evening (after use), night (charge should have started), morning (charge finished)
+            static const names = ['chargeEvening', 'chargeNight', 'chargeMorning'];
+            static const slots = [
+              [19, 15],
+              [23, 50],
+              [6, 0],
+            ];
+
+            static Future<SharedPreferences> _prefs() async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.reload();
+              return prefs;
+            }
+
+            static Future<bool> isEnabled() async =>
+                (await _prefs()).getBool(_enabled) ?? false;
+
+            static Future<bool> notifyEnabled() async =>
+                (await _prefs()).getBool(_notify) ?? false;
+
+            static Future<void> setEnabled(bool value) async =>
+                (await _prefs()).setBool(_enabled, value);
+
+            static Future<void> setNotify(bool value) async =>
+                (await _prefs()).setBool(_notify, value);
+
+            /// Time until the next occurrence of hour:minute
+            static Duration until(int hour, int minute) {
+              final now = DateTime.now();
+              var next = DateTime(now.year, now.month, now.day, hour, minute);
+              if (!next.isAfter(now.add(Duration(minutes: 1)))) {
+                next = next.add(Duration(days: 1));
+              }
+              return next.difference(now);
+            }
+
+            static Future<void> run(List<NissanConnectVehicle> vehicles, int slot) async {
+              if (vehicles.isEmpty || !await isEnabled() || await Holiday.isActive()) {
+                return;
+              }
+              final vehicle = vehicles.first;
+              try {
+                await vehicle.requestBatteryStatusRefresh();
+              } catch (_) {}
+              await WidgetData.refresh(vehicles);
+              if (slot == 0) {
+                // Fresh figure, so the low charge reminder can use it
+                await LowCharge.check(vehicles);
+                return;
+              }
+              if (slot != 1 || !await notifyEnabled()) return;
+              final battery = await vehicle.requestBatteryStatus();
+              if (battery.isConnected && !battery.isCharging) {
+                await LowCharge.notify('Car is plugged in but not charging',
+                    'Check the socket and the charger. Charge is ${battery.batteryPercentage}%.',
+                    id: 5,
+                    channel: 'charge_check',
+                    channelName: 'Overnight charge check');
+              }
+            }
+          }
+
+          class ChargeRefreshTile extends StatefulWidget {
+            @override
+            State<ChargeRefreshTile> createState() => _ChargeRefreshTileState();
+          }
+
+          class _ChargeRefreshTileState extends State<ChargeRefreshTile> {
+            bool _on = false;
+            bool _notify = false;
+
+            @override
+            void initState() {
+              super.initState();
+              ChargeRefresh.isEnabled().then((on) {
+                if (mounted) setState(() => _on = on);
+              });
+              ChargeRefresh.notifyEnabled().then((on) {
+                if (mounted) setState(() => _notify = on);
+              });
+            }
+
+            Future<void> _toggle(bool value) async {
+              setState(() => _on = value);
+              if (value) await LowCharge.requestPermission();
+              await ChargeRefresh.setEnabled(value);
+              await BackgroundService.sync();
+            }
+
+            Future<void> _toggleNotify(bool value) async {
+              setState(() => _notify = value);
+              if (value) await LowCharge.requestPermission();
+              await ChargeRefresh.setNotify(value);
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Column(
+                children: <Widget>[
+                  SwitchListTile(
+                    title: Text('Scheduled battery refresh'),
+                    subtitle: Text(
+                        'At 19:15, 23:50 and 06:00 asks the car for a fresh reading. This wakes the car briefly. The low charge reminder then runs after the 19:15 reading.'),
+                    value: _on,
+                    onChanged: _toggle,
+                  ),
+                  if (_on)
+                    SwitchListTile(
+                      title: Text('Alert if plugged in but not charging'),
+                      subtitle: Text('Checked at 23:50. Silent if the car is not plugged in.'),
+                      value: _notify,
+                      onChanged: _toggleNotify,
+                    ),
+                ],
+              );
+            }
+          }
+          """)
+
+          bs = 'lib/background_service.dart'
+          sub(bs, "import 'package:carwingsflutter/nissanconnect/charge_refresh.dart';",
+              "import 'package:carwingsflutter/nissanconnect/charge_refresh.dart';\nimport 'package:carwingsflutter/nissanconnect/holiday.dart';")
+          sub(bs, """    if (inputData == null || inputData[BackgroundService.isWorld] != true) {
+                return true;
+              }
+          """, """    if (inputData == null || inputData[BackgroundService.isWorld] != true) {
+                return true;
+              }
+              const paused = [
+                'chargeEvening', 'chargeNight', 'chargeMorning', 'backgroundJob',
+                '8', '9', '10', '1'
+              ];
+              if (paused.contains(task) && await Holiday.isActive()) return true;
+              if (task.startsWith('chargeRefresh')) return true;
+          """)
+          cut(bs, "      if (task == 'chargeRefresh0' || task == '5') {", "      if (task == 'nightLockJob' || task == '4') {", """      if (task == 'chargeEvening' || task == '8') {
+                  await ChargeRefresh.run(nissanConnect.vehicles, 0);
+                  return true;
+                }
+                if (task == 'chargeNight' || task == '9') {
+                  await ChargeRefresh.run(nissanConnect.vehicles, 1);
+                  return true;
+                }
+                if (task == 'chargeMorning' || task == '10') {
+                  await ChargeRefresh.run(nissanConnect.vehicles, 2);
+                  return true;
+                }
+          """)
+          sub(bs, "          '${5 + i}',\n          'chargeRefresh$i',", "          '${8 + i}',\n          ChargeRefresh.names[i],")
+          sub(bs, "    if (loginSettings != null && reminder) {", "    if (loginSettings != null && reminder && !refresh) {")
+          sub(bs, "  /// Starts or stops the background task to match the settings", """  /// Re-registers the jobs once after the schedule changed
+            static Future<void> migrate() async {
+              final prefs = await SharedPreferences.getInstance();
+              if (prefs.getBool('scheduleV2') ?? false) return;
+              await sync();
+              await prefs.setBool('scheduleV2', true);
+            }
+
+            /// Starts or stops the background task to match the settings""")
+
+          # ---- battery widget: smaller ring, padlock + label bottom left ----
+          write(ANDROID_RES + 'layout/widget_charge.xml', r'''<?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/widget_root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/widget_bg"
+              android:padding="6dp">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:layout_marginStart="18dp"
+                  android:layout_marginBottom="14dp"
+                  android:gravity="center"
+                  android:orientation="horizontal">
+
+                  <FrameLayout
+                      android:layout_width="44dp"
+                      android:layout_height="44dp">
+
+                      <ImageView
+                          android:id="@+id/widget_ring"
+                          android:layout_width="match_parent"
+                          android:layout_height="match_parent"
+                          android:scaleType="fitCenter" />
+
+                      <TextView
+                          android:id="@+id/widget_percent"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_gravity="center"
+                          android:includeFontPadding="false"
+                          android:text="--"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="13sp"
+                          android:textStyle="bold" />
+                  </FrameLayout>
+
+                  <LinearLayout
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="6dp"
+                      android:gravity="center_horizontal"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:id="@+id/widget_status"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:text="Open the app"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="12sp"
+                          android:textStyle="bold" />
+
+                      <TextView
+                          android:id="@+id/widget_time"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:textColor="#FFB0BEC5"
+                          android:textSize="10sp" />
+                  </LinearLayout>
+              </LinearLayout>
+
+              <ImageView
+                  android:layout_width="16dp"
+                  android:layout_height="16dp"
+                  android:layout_gravity="top|start"
+                  android:src="@mipmap/ic_launcher" />
+
+              <LinearLayout
+                  android:id="@+id/widget_lock_row"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="bottom|start"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal"
+                  android:visibility="gone">
+
+                  <ImageView
+                      android:id="@+id/widget_lock"
+                      android:layout_width="13dp"
+                      android:layout_height="13dp" />
+
+                  <TextView
+                      android:id="@+id/widget_lock_text"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="4dp"
+                      android:includeFontPadding="false"
+                      android:textColor="#FFFFFFFF"
+                      android:textSize="10sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+          </FrameLayout>
+          ''')
+          sub(cwj, "                views.setViewVisibility(R.id.widget_lock, View.VISIBLE);\n",
+              """                views.setTextViewText(R.id.widget_lock_text, isLocked ? "LOCKED" : "UNLOCKED");
+                          views.setTextColor(R.id.widget_lock_text, lockColour);
+                          views.setViewVisibility(R.id.widget_lock_row, View.VISIBLE);
+          """)
+          sub(cwj, "                views.setViewVisibility(R.id.widget_lock, View.GONE);\n",
+              "                views.setViewVisibility(R.id.widget_lock_row, View.GONE);\n")
+
+          # ---- Scheduled refresh and its alert are on by default ----
+          cr = LIB + 'charge_refresh.dart'
+          sub(cr, "      (await _prefs()).getBool(_enabled) ?? false;", "      (await _prefs()).getBool(_enabled) ?? true;")
+          sub(cr, "      (await _prefs()).getBool(_notify) ?? false;", "      (await _prefs()).getBool(_notify) ?? true;")
+          sub(cr, "  bool _on = false;\n  bool _notify = false;\n", "  bool _on = true;\n  bool _notify = true;\n")
+          bs = 'lib/background_service.dart'
+          sub(bs, "    if (prefs.getBool('scheduleV2') ?? false) return;\n    await sync();\n    await prefs.setBool('scheduleV2', true);",
+              "    if (prefs.getBool('scheduleV3') ?? false) return;\n    try {\n      await LowCharge.requestPermission();\n    } catch (_) {}\n    await sync();\n    await prefs.setBool('scheduleV3', true);")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
