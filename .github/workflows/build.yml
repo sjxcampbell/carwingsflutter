@@ -5909,6 +5909,126 @@ jobs:
           sub(LIB + 'low_charge.dart', "          importance: Importance.high,\n          priority: Priority.high,\n        ),",
               "          importance: Importance.high,\n          priority: Priority.high,\n          color: Color(0xFF0F4C5C),\n        ),")
 
+          # ---- Second phone: read-only alert checks after each wake; reading time on low charge alert ----
+          cr = LIB + 'charge_refresh.dart'
+          bs41 = 'lib/background_service.dart'
+          lc = LIB + 'low_charge.dart'
+
+          # Charge refresh: read-only slots and routine
+          sub(cr, "    [6, 0],\n  ];\n",
+              """    [6, 0],
+            ];
+
+            /// For a phone that does not wake the car: a little after each wake
+            static const readNames = ['readEvening', 'readNight', 'readMorning'];
+            static const readSlots = [
+              [19, 35],
+              [0, 10],
+              [6, 20],
+            ];
+          """)
+          sub(cr, "  static Future<void> run(List<NissanConnectVehicle> vehicles, int slot) async {",
+              """  /// Reads what Nissan already holds, after the other phone's wake. It never asks the car for anything
+            static Future<void> readOnly(
+                List<NissanConnectVehicle> vehicles, int slot) async {
+              if (vehicles.isEmpty || await isEnabled() || await Holiday.isActive()) {
+                return;
+              }
+              await WidgetData.refresh(vehicles);
+              await LowCharge.check(vehicles);
+              if (slot != 1 || !await notifyEnabled()) return;
+              final battery = await vehicles.first.requestBatteryStatus();
+              // An old reading says nothing about tonight, so stay quiet
+              if (DateTime.now().difference(battery.dateTime).inMinutes > 75) return;
+              if (battery.isConnected && !battery.isCharging) {
+                await LowCharge.notify('Car is plugged in but not charging',
+                    'Check the socket and the charger. Charge is ${battery.batteryPercentage}%.',
+                    id: 5,
+                    channel: 'charge_check',
+                    channelName: 'Overnight charge check');
+              }
+            }
+
+            static Future<void> run(List<NissanConnectVehicle> vehicles, int slot) async {""")
+
+          # The switch text, and the plugged-in alert works with the refresh on or off
+          sub(cr, "The low charge reminder then runs after the 19:15 reading.'",
+              "The low charge reminder then runs after the 19:15 reading. Switch this on for ONE phone only. On the other phone leave it off, and it checks the saved figures a little after each wake.'")
+          sub(cr, """        if (_on)
+                    SwitchListTile(
+                      title: Text('Alert if plugged in but not charging'),
+                      subtitle: Text('Checked at 23:50. Silent if the car is not plugged in.'),
+                      value: _notify,
+                      onChanged: _toggleNotify,
+                    ),
+          """, """        SwitchListTile(
+                    title: Text('Alert if plugged in but not charging'),
+                    subtitle: Text(_on
+                        ? 'Checked at 23:50. Silent if the car is not plugged in.'
+                        : 'Checked just after midnight from the saved figure. Silent if the car is not plugged in or the reading is old.'),
+                    value: _notify,
+                    onChanged: _toggleNotify,
+                  ),
+          """)
+          sub(cr, "    await ChargeRefresh.setNotify(value);\n  }",
+              "    await ChargeRefresh.setNotify(value);\n    await BackgroundService.sync();\n  }")
+
+          # Background service: tasks, holiday pause, registration
+          sub(bs41, "      'chargeEvening', 'chargeNight', 'chargeMorning', 'backgroundJob',\n      '8', '9', '10', '1'\n",
+              "      'chargeEvening', 'chargeNight', 'chargeMorning', 'backgroundJob',\n      'readEvening', 'readNight', 'readMorning',\n      '8', '9', '10', '1', '11', '12', '13'\n")
+          sub(bs41, "      if (task == 'nightLockJob' || task == '4') {",
+              """      if (task == 'readEvening' || task == '11') {
+                  await ChargeRefresh.readOnly(nissanConnect.vehicles, 0);
+                  return true;
+                }
+                if (task == 'readNight' || task == '12') {
+                  await ChargeRefresh.readOnly(nissanConnect.vehicles, 1);
+                  return true;
+                }
+                if (task == 'readMorning' || task == '13') {
+                  await ChargeRefresh.readOnly(nissanConnect.vehicles, 2);
+                  return true;
+                }
+                if (task == 'nightLockJob' || task == '4') {""")
+          sub(bs41, "prefs.getBool('scheduleV4')", "prefs.getBool('scheduleV5')")
+          sub(bs41, "prefs.setBool('scheduleV4', true)", "prefs.setBool('scheduleV5', true)")
+          sub(bs41, "    final refresh = await ChargeRefresh.isEnabled();\n",
+              "    final refresh = await ChargeRefresh.isEnabled();\n    final notify = await ChargeRefresh.notifyEnabled();\n")
+          cut(bs41, "    if (loginSettings != null && reminder && !refresh) {\n",
+              "    if (loginSettings != null && refresh) {\n",
+              """    if (loginSettings != null && !refresh && (reminder || notify)) {
+                // This phone does not wake the car: read the saved figures after each wake
+                for (var i = 0; i < ChargeRefresh.readSlots.length; i++) {
+                  final slot = ChargeRefresh.readSlots[i];
+                  await Workmanager().registerPeriodicTask(
+                    '${11 + i}',
+                    ChargeRefresh.readNames[i],
+                    frequency: Duration(hours: 24),
+                    initialDelay: ChargeRefresh.until(slot[0], slot[1]),
+                    inputData: {
+                      isWorld: loginSettings.region == CarwingsRegion.World,
+                      username: loginSettings.username,
+                      password: loginSettings.password,
+                      keepAlive: false,
+                    },
+                  );
+                }
+              }
+
+          """)
+
+          # Low charge alert shows the time of the reading
+          sub(lc, "  static Future<void> check(List<NissanConnectVehicle> vehicles) async {\n",
+              """  static String _when(DateTime t) {
+              const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+              return '${days[t.weekday - 1]} ${t.hour}:${t.minute.toString().padLeft(2, '0')}';
+            }
+
+            static Future<void> check(List<NissanConnectVehicle> vehicles) async {
+          """)
+          sub(lc, "      await notify('Charge is ${battery.batteryPercentage}%',\n          'The car is not plugged in.');",
+              "      await notify('Charge is ${battery.batteryPercentage}%',\n          'The car is not plugged in. Reading from ${_when(battery.dateTime)}.');")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
