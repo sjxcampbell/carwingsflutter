@@ -5821,6 +5821,94 @@ jobs:
           </FrameLayout>
           ''')
 
+          # ---- Widget tap opens app, dashboard re-reads on return, tyre note, unlocked wording, leaf icon ----
+
+          # Battery widget: tap opens the app
+          cwj40 = JAVA + 'ChargeWidget.java'
+          sub(cwj40, "import android.appwidget.AppWidgetProvider;\n",
+              "import android.app.PendingIntent;\nimport android.appwidget.AppWidgetProvider;\nimport android.content.Intent;\n")
+          sub(cwj40, "        for (int id : ids) {\n            RemoteViews views = new RemoteViews(\n                    context.getPackageName(), R.layout.widget_charge);\n",
+              """        Intent launch = context.getPackageManager()
+                          .getLaunchIntentForPackage(context.getPackageName());
+                  launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                  PendingIntent open = PendingIntent.getActivity(context, 2, launch,
+                          PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+                  for (int id : ids) {
+                      RemoteViews views = new RemoteViews(
+                              context.getPackageName(), R.layout.widget_charge);
+                      views.setOnClickPendingIntent(R.id.widget_root, open);
+          """)
+
+          # Dashboard battery section: re-read Nissan's stored figures when the app comes back to the front
+          bl40 = LIB + 'battery_latest.dart'
+          sub(bl40, "class _BatteryLatestState extends State<BatteryLatest> {",
+              "class _BatteryLatestState extends State<BatteryLatest>\n    with WidgetsBindingObserver {")
+          sub(bl40, "  bool _isLoading = false;\n",
+              "  bool _isLoading = false;\n\n  DateTime? _lastRead;\n")
+          sub(bl40, "    super.initState();\n\n    _update();\n  }\n",
+              """    super.initState();
+
+              WidgetsBinding.instance.addObserver(this);
+              _update();
+            }
+
+            @override
+            void dispose() {
+              WidgetsBinding.instance.removeObserver(this);
+              super.dispose();
+            }
+
+            /// Back in front: show the figures Nissan already holds (never wakes the car)
+            @override
+            void didChangeAppLifecycleState(AppLifecycleState state) {
+              if (state != AppLifecycleState.resumed || !mounted || _isLoading) return;
+              final last = _lastRead;
+              if (last != null && DateTime.now().difference(last).inSeconds < 30) return;
+              _reload();
+            }
+
+            Future<void> _reload() async {
+              try {
+                await _getBatteryStatusLatest();
+              } catch (_) {}
+            }
+          """)
+          sub(bl40, "  _getBatteryStatusLatest() async {\n",
+              "  _getBatteryStatusLatest() async {\n    _lastRead = DateTime.now();\n")
+
+          # Tyre note: tyre advice only
+          vs40 = LIB + 'vehicle_status_page.dart'
+          cut(vs40, "                    : lock == 'unlocked'\n",
+              "                textAlign: TextAlign.center,\n                style: TextStyle(fontSize: 12.0, color: Colors.grey),",
+              """                    : anyTyre
+                                  ? 'Tyres: ${psiText(_recommended)} psi recommended, amber below ${psiText(limit)}.'
+                                  : 'No tyre pressures received.',
+          """)
+
+          # Unlocked-at-night wording
+          nl40 = LIB + 'night_lock.dart'
+          sub(nl40, "            ? 'Nissan reports the car as unlocked.'\n            : 'Nissan last reported the car unlocked (${_when(updated)}).',",
+              "            ? 'Car reported unlocked.'\n            : 'Car reported unlocked at ${_when(updated)}.',")
+          sub(nl40, "'Around 23:00, notifies if Nissan last reported the car unlocked'",
+              "'Around 23:00, notifies if the car last reported itself unlocked'")
+
+          # Notification icon: leaf with the bolt cut out, teal accent
+          write(ANDROID_RES + 'drawable/ic_stat_car.xml', """<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="56" android:viewportHeight="56">
+              <group android:translateX="-27" android:translateY="-26">
+                  <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+                      android:pathData="M79,29 C50,27 30,42 30,63 C30,72 37,79 46,79 C69,79 81,58 79,29 Z M61,38 L57,51 L67,51 L49,73 L54,59 L45,59 Z"/>
+                  <path android:fillColor="#FFFFFF"
+                      android:pathData="M28,79 L37,69 L40,72 L31,82 Z"/>
+              </group>
+          </vector>
+          """)
+          sub(LIB + 'low_charge.dart', "          importance: Importance.high,\n          priority: Priority.high,\n        ),",
+              "          importance: Importance.high,\n          priority: Priority.high,\n          color: Color(0xFF0F4C5C),\n        ),")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
