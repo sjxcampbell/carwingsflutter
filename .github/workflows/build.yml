@@ -6029,6 +6029,360 @@ jobs:
           sub(lc, "      await notify('Charge is ${battery.batteryPercentage}%',\n          'The car is not plugged in.');",
               "      await notify('Charge is ${battery.batteryPercentage}%',\n          'The car is not plugged in. Reading from ${_when(battery.dateTime)}.');")
 
+          # ---- Background activity log, missed-slot catch-up, safer toggling, climate widget goes to background ----
+          bs42 = 'lib/background_service.dart'
+          cr42 = LIB + 'charge_refresh.dart'
+          wa42 = 'lib/widget_action.dart'
+          main42 = 'lib/main_page.dart'
+
+          # --- The log ---
+          write(LIB + 'job_log.dart', r"""import 'package:shared_preferences/shared_preferences.dart';
+
+          /// A short diary of what the background jobs did, so a missed job can be explained
+          class JobLog {
+            static const _key = 'jobLog';
+            static const _keep = 120;
+
+            static String stamp(DateTime t) {
+              const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+              String two(int v) => v.toString().padLeft(2, '0');
+              return '${days[t.weekday - 1]} ${t.day}/${t.month} ${t.hour}:${two(t.minute)}:${two(t.second)}';
+            }
+
+            static Future<SharedPreferences> _prefs() async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.reload();
+              return prefs;
+            }
+
+            static Future<void> add(String text) async {
+              try {
+                final prefs = await _prefs();
+                final lines = prefs.getStringList(_key) ?? <String>[];
+                lines.add('${stamp(DateTime.now())}  $text');
+                while (lines.length > _keep) {
+                  lines.removeAt(0);
+                }
+                await prefs.setStringList(_key, lines);
+              } catch (_) {}
+            }
+
+            static Future<List<String>> lines() async {
+              final prefs = await _prefs();
+              return (prefs.getStringList(_key) ?? <String>[]).reversed.toList();
+            }
+
+            static Future<void> clear() async {
+              final prefs = await _prefs();
+              await prefs.remove(_key);
+            }
+
+            /// The hourly widget check is not written to the log every time; only its last time is kept
+            static Future<void> widgetCheckRan() async {
+              try {
+                final prefs = await _prefs();
+                await prefs.setInt('lastWidgetCheck', DateTime.now().millisecondsSinceEpoch);
+              } catch (_) {}
+            }
+
+            static Future<String> lastWidgetCheck() async {
+              final prefs = await _prefs();
+              final ms = prefs.getInt('lastWidgetCheck');
+              return ms == null
+                  ? 'never'
+                  : stamp(DateTime.fromMillisecondsSinceEpoch(ms));
+            }
+          }
+          """)
+
+          write(LIB + 'job_log_page.dart', r"""import 'package:carwingsflutter/nissanconnect/charge_refresh.dart';
+          import 'package:carwingsflutter/nissanconnect/holiday.dart';
+          import 'package:carwingsflutter/nissanconnect/job_log.dart';
+          import 'package:carwingsflutter/preferences_manager.dart';
+          import 'package:flutter/material.dart';
+
+          class JobLogPage extends StatefulWidget {
+            @override
+            State<JobLogPage> createState() => _JobLogPageState();
+          }
+
+          class _JobLogPageState extends State<JobLogPage> {
+            List<String> _lines = [];
+            String _summary = '';
+            bool _loading = true;
+
+            @override
+            void initState() {
+              super.initState();
+              _load();
+            }
+
+            Future<void> _load() async {
+              final lines = await JobLog.lines();
+              final refresh = await ChargeRefresh.isEnabled();
+              final holiday = await Holiday.isActive();
+              final login = await PreferencesManager.getLoginSettings();
+              final widgetCheck = await JobLog.lastWidgetCheck();
+              final text =
+                  'Scheduled battery refresh: ${refresh ? 'ON (wakes the car)' : 'OFF (reads saved figures)'}\n'
+                  'Holiday mode: ${holiday ? 'ON' : 'off'}\n'
+                  'Saved sign-in: ${login != null ? 'yes' : 'NO, background jobs cannot run'}\n'
+                  'Hourly widget check last ran: $widgetCheck';
+              if (mounted) {
+                setState(() {
+                  _lines = lines;
+                  _summary = text;
+                  _loading = false;
+                });
+              }
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                appBar: AppBar(
+                  title: Text('Background activity'),
+                  actions: <Widget>[
+                    IconButton(icon: Icon(Icons.refresh), onPressed: _load),
+                    IconButton(
+                      icon: Icon(Icons.delete_outline),
+                      onPressed: () async {
+                        await JobLog.clear();
+                        await _load();
+                      },
+                    ),
+                  ],
+                ),
+                body: _loading
+                    ? Center(child: CircularProgressIndicator())
+                    : ListView(
+                        padding: EdgeInsets.all(12),
+                        children: <Widget>[
+                          Text(_summary, style: TextStyle(fontSize: 14)),
+                          SizedBox(height: 12),
+                          Text('Newest first. Send a screenshot of this page if a job is missing.',
+                              style: TextStyle(fontSize: 12, color: Colors.grey)),
+                          SizedBox(height: 8),
+                          if (_lines.isEmpty)
+                            Text('Nothing recorded yet.')
+                          else
+                            for (final line in _lines)
+                              Padding(
+                                padding: EdgeInsets.symmetric(vertical: 2),
+                                child: Text(line,
+                                    style: TextStyle(fontSize: 12, fontFamily: 'monospace')),
+                              ),
+                        ],
+                      ),
+              );
+            }
+          }
+          """)
+
+          # Menu entry
+          sub(main42, "import 'package:carwingsflutter/nissanconnect/holiday.dart';\n",
+              "import 'package:carwingsflutter/nissanconnect/holiday.dart';\nimport 'package:carwingsflutter/nissanconnect/job_log_page.dart';\n")
+          sub(main42, "          HolidayTile(),\n",
+              """          HolidayTile(),
+                    ListTile(
+                      leading: const Icon(Icons.history),
+                      title: const Text('Background activity'),
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        Navigator.of(context).push(
+                            MaterialPageRoute<Null>(builder: (context) => JobLogPage()));
+                      },
+                    ),
+          """)
+
+          # --- Charge refresh: marker, log, catch-up ---
+          sub(cr42, "import 'package:carwingsflutter/nissanconnect/holiday.dart';\n",
+              "import 'package:carwingsflutter/nissanconnect/holiday.dart';\nimport 'package:carwingsflutter/nissanconnect/job_log.dart';\n")
+          sub(cr42, """    await WidgetData.refresh(vehicles);
+              await LowCharge.check(vehicles);
+              if (slot != 1 || !await notifyEnabled()) return;
+              final battery = await vehicles.first.requestBatteryStatus();""",
+              """    if (!await _claim('read', slot)) return;
+              await WidgetData.refresh(vehicles);
+              await LowCharge.check(vehicles);
+              if (slot != 1 || !await notifyEnabled()) return;
+              final battery = await vehicles.first.requestBatteryStatus();""")
+          sub(cr42, """    final vehicle = vehicles.first;
+              try {
+                await vehicle.requestBatteryStatusRefresh();
+              } catch (_) {}
+              await WidgetData.refresh(vehicles);
+              if (slot == 0) {""",
+              """    final vehicle = vehicles.first;
+              if (!await _claim('slot', slot)) return;
+              try {
+                await vehicle.requestBatteryStatusRefresh();
+              } catch (e) {
+                await JobLog.add('wake request failed: ${'$e'.split('\\n').first}');
+              }
+              await WidgetData.refresh(vehicles);
+              if (slot == 0) {""")
+          sub(cr42, "  /// Reads what Nissan already holds, after the other phone's wake.",
+              """  /// Remembers when a slot last ran (so a missed one can be caught up) and stops a double run
+            static Future<bool> _claim(String kind, int slot) async {
+              final prefs = await _prefs();
+              final key = '${kind}Last$slot';
+              final now = DateTime.now().millisecondsSinceEpoch;
+              if (now - (prefs.getInt(key) ?? 0) < 45 * 60000) {
+                await JobLog.add('$kind $slot skipped: already ran in the last 45 minutes');
+                return false;
+              }
+              await prefs.setInt(key, now);
+              return true;
+            }
+
+            /// Called by the hourly check: if a slot should have run in the last few hours and has not, run it now
+            static Future<void> catchUp(List<NissanConnectVehicle> vehicles) async {
+              if (vehicles.isEmpty || await Holiday.isActive()) return;
+              final refresh = await isEnabled();
+              final kind = refresh ? 'slot' : 'read';
+              final list = refresh ? slots : readSlots;
+              final prefs = await _prefs();
+              final now = DateTime.now();
+              for (var back = 0; back <= 1; back++) {
+                for (var i = 0; i < list.length; i++) {
+                  final due = DateTime(
+                      now.year, now.month, now.day - back, list[i][0], list[i][1]);
+                  final late = now.difference(due).inMinutes;
+                  if (late < 20 || late > 180) continue;
+                  final last = prefs.getInt('${kind}Last$i') ?? 0;
+                  if (last >= due.millisecondsSinceEpoch - 3600000) continue;
+                  await JobLog.add(
+                      'catch-up: ${refresh ? names[i] : readNames[i]} was due ${JobLog.stamp(due)} and did not run');
+                  if (refresh) {
+                    await run(vehicles, i);
+                  } else {
+                    await readOnly(vehicles, i);
+                  }
+                  return;
+                }
+              }
+            }
+
+            /// Reads what Nissan already holds, after the other phone's wake.""")
+
+          # Confirmation when switching the refresh off
+          sub(cr42, "  Future<void> _toggle(bool value) async {\n    setState(() => _on = value);",
+              """  Future<void> _toggle(bool value) async {
+              if (!value) {
+                final sure = await showDialog<bool>(
+                  context: context,
+                  builder: (dialog) => AlertDialog(
+                    title: Text('Switch off the scheduled refresh?'),
+                    content: Text(
+                        'This phone will stop waking the car at 19:15, 23:50 and 06:00, and will only read the saved figures. Keep it on for ONE phone only.'),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(dialog, false),
+                          child: Text('Cancel')),
+                      TextButton(
+                          onPressed: () => Navigator.pop(dialog, true),
+                          child: Text('Switch off')),
+                    ],
+                  ),
+                );
+                if (sure != true) return;
+              }
+              setState(() => _on = value);""")
+
+          # --- Background service: log, catch-up in the hourly check, serialised sync, periodic re-creation ---
+          sub(bs42, "import 'package:carwingsflutter/nissanconnect/holiday.dart';\n",
+              "import 'package:carwingsflutter/nissanconnect/holiday.dart';\nimport 'package:carwingsflutter/nissanconnect/job_log.dart';\n")
+          sub(bs42, "    if (inputData == null || inputData[BackgroundService.isWorld] != true) {\n      return true;\n    }\n",
+              "    if (inputData == null || inputData[BackgroundService.isWorld] != true) {\n      await JobLog.add('$task skipped: no sign-in data');\n      return true;\n    }\n")
+          sub(bs42, "    if (paused.contains(task) && await Holiday.isActive()) return true;\n    if (task.startsWith('chargeRefresh')) return true;\n    try {\n",
+              """    if (paused.contains(task) && await Holiday.isActive()) {
+                await JobLog.add('$task skipped: holiday mode');
+                return true;
+              }
+              if (task.startsWith('chargeRefresh')) return true;
+              final hourly = task == 'widgetJob' || task == '3';
+              var failed = false;
+              if (!hourly) await JobLog.add('$task started');
+              try {
+          """)
+          sub(bs42, "      if (task == 'widgetJob' || task == '3') {\n        await WidgetData.refresh(nissanConnect.vehicles);\n        return true;\n      }\n",
+              """      if (hourly) {
+                  await WidgetData.refresh(nissanConnect.vehicles);
+                  await JobLog.widgetCheckRan();
+                  await ChargeRefresh.catchUp(nissanConnect.vehicles);
+                  return true;
+                }
+          """)
+          sub(bs42, "      await LowCharge.check(nissanConnect.vehicles);\n    } catch (e) {\n      return false;\n    }\n    return true;\n",
+              """      await LowCharge.check(nissanConnect.vehicles);
+              } catch (e) {
+                failed = true;
+                await JobLog.add('$task FAILED: ${'$e'.split('\\n').first}');
+                return false;
+              } finally {
+                if (!hourly && !failed) await JobLog.add('$task finished');
+              }
+              return true;
+          """)
+          # the early 'return true' inside each task would skip the finished line; log there too
+          for name in ["nightLockJob' || task == '4", "tyreJob' || task == '2"]:
+              pass
+          sub(bs42, "  static Future<void> migrate() async {\n    final prefs = await SharedPreferences.getInstance();\n    if (prefs.getBool('scheduleV5') ?? false) return;\n",
+              """  static Future<void> migrate() async {
+              final prefs = await SharedPreferences.getInstance();
+              final last = prefs.getInt('lastSync') ?? 0;
+              final fresh = DateTime.now().millisecondsSinceEpoch - last < 20 * 3600 * 1000;
+              if ((prefs.getBool('scheduleV6') ?? false) && fresh) return;
+          """)
+          sub(bs42, "    await prefs.setBool('scheduleV5', true);\n", "    await prefs.setBool('scheduleV6', true);\n")
+          sub(bs42, "  static Future<void> sync() async {\n    final loginSettings = await PreferencesManager.getLoginSettings();\n",
+              """  static Future<void>? _syncing;
+
+            /// One re-registration at a time, so quick taps cannot cancel each other's work
+            static Future<void> sync() {
+              final previous = _syncing ?? Future<void>.value();
+              final next = previous.catchError((_) {}).then((_) => _syncNow());
+              _syncing = next;
+              return next;
+            }
+
+            static Future<void> _syncNow() async {
+              final loginSettings = await PreferencesManager.getLoginSettings();
+          """)
+          sub(bs42, "    await Workmanager().cancelAll();\n    await _registerWidgetJob(loginSettings);\n",
+              """    await Workmanager().cancelAll();
+              await _registerWidgetJob(loginSettings);
+              final stamp = await SharedPreferences.getInstance();
+              await stamp.setInt('lastSync', DateTime.now().millisecondsSinceEpoch);
+              await JobLog.add(loginSettings == null
+                  ? 'jobs set: no saved sign-in, so none were registered'
+                  : 'jobs set: refresh ${refresh ? 'on' : 'off'}, reminder ${reminder ? 'on' : 'off'}, plugged-in alert ${notify ? 'on' : 'off'}');
+          """)
+          sub(bs42, "          initialDelay: ChargeRefresh.until(slot[0], slot[1]),\n          inputData: {\n            isWorld: loginSettings.region == CarwingsRegion.World,\n            username: loginSettings.username,\n            password: loginSettings.password,\n            keepAlive: false,\n          },\n        );\n      }\n    }\n\n    if (loginSettings != null && refresh) {",
+              "          initialDelay: ChargeRefresh.until(slot[0], slot[1]),\n          inputData: {\n            isWorld: loginSettings.region == CarwingsRegion.World,\n            username: loginSettings.username,\n            password: loginSettings.password,\n            keepAlive: false,\n          },\n        );\n        await JobLog.add('${ChargeRefresh.readNames[i]} set, first run in ${ChargeRefresh.until(slot[0], slot[1]).inMinutes} min');\n      }\n    }\n\n    if (loginSettings != null && refresh) {")
+          sub(bs42, "          initialDelay: ChargeRefresh.until(slot[0], slot[1]),\n          inputData: {\n            isWorld: loginSettings.region == CarwingsRegion.World,\n            username: loginSettings.username,\n            password: loginSettings.password,\n            keepAlive: false,\n          },\n        );\n      }\n    }\n\n    if (loginSettings != null && night) {",
+              "          initialDelay: ChargeRefresh.until(slot[0], slot[1]),\n          inputData: {\n            isWorld: loginSettings.region == CarwingsRegion.World,\n            username: loginSettings.username,\n            password: loginSettings.password,\n            keepAlive: false,\n          },\n        );\n        await JobLog.add('${ChargeRefresh.names[i]} set, first run in ${ChargeRefresh.until(slot[0], slot[1]).inMinutes} min');\n      }\n    }\n\n    if (loginSettings != null && night) {")
+
+          # --- Climate widget: go to the background instead of closing the app ---
+          sub(JAVA + 'MainActivity.java', "                    } else {\n                        WidgetRefresh.refresh(getApplicationContext());",
+              "                    } else if (call.method.equals(\"toBack\")) {\n                        moveTaskToBack(true);\n                        result.success(null);\n                    } else {\n                        WidgetRefresh.refresh(getApplicationContext());")
+          sub(wa42, "  static Future<void> check(BuildContext context, Session session) async {",
+              """  /// Back to the home screen, leaving the app signed in (not closed)
+            static Future<void> _toBack() async {
+              try {
+                await _channel.invokeMethod('toBack');
+              } catch (_) {
+                SystemNavigator.pop();
+              }
+            }
+
+            static Future<void> check(BuildContext context, Session session) async {""")
+          sub(wa42, "    if (sure != true) {\n      SystemNavigator.pop();\n      return;\n    }",
+              "    if (sure != true) {\n      await _toBack();\n      return;\n    }")
+          sub(wa42, "    await Future.delayed(Duration(seconds: 3));\n    SystemNavigator.pop();",
+              "    await Future.delayed(Duration(seconds: 3));\n    await _toBack();")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
