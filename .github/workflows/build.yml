@@ -6383,6 +6383,307 @@ jobs:
           sub(wa42, "    await Future.delayed(Duration(seconds: 3));\n    SystemNavigator.pop();",
               "    await Future.delayed(Duration(seconds: 3));\n    await _toBack();")
 
+          # ---- Low charge wording, ring colour from reminder level, wait for fresh reading after a wake,
+          # ---- 15-minute local-only missed-slot check, more logging (app opens, widget taps, timing) ----
+          jl43 = LIB + 'job_log.dart'
+          jp43 = LIB + 'job_log_page.dart'
+          lc43 = LIB + 'low_charge.dart'
+          wd43 = LIB + 'widget_data.dart'
+          cr43 = LIB + 'charge_refresh.dart'
+          bs43 = 'lib/background_service.dart'
+          mn43 = 'lib/main.dart'
+          lg43 = 'lib/login_page.dart'
+          mp43 = 'lib/main_page.dart'
+          cw43 = JAVA + 'ChargeWidget.java'
+          ma43 = JAVA + 'MainActivity.java'
+
+          # --- The log keeps more lines, and counts how often the checks really run ---
+          sub(jl43, "static const _keep = 120;", "static const _keep = 200;")
+          sub(jl43, "      await prefs.setInt('lastWidgetCheck', DateTime.now().millisecondsSinceEpoch);\n",
+              "      await prefs.setInt('lastWidgetCheck', DateTime.now().millisecondsSinceEpoch);\n      await _ran('widgetRuns');\n")
+          sub(jl43, "  static Future<String> lastWidgetCheck() async {", r"""  static Future<void> _ran(String key) async {
+              try {
+                final prefs = await _prefs();
+                final now = DateTime.now().millisecondsSinceEpoch;
+                final times = (prefs.getStringList(key) ?? <String>[])
+                    .map((s) => int.tryParse(s) ?? 0)
+                    .where((t) => now - t < 24 * 3600000)
+                    .toList();
+                times.add(now);
+                while (times.length > 120) {
+                  times.removeAt(0);
+                }
+                await prefs.setStringList(key, times.map((t) => '$t').toList());
+              } catch (_) {}
+            }
+
+            static Future<String> _summary(String key) async {
+              final prefs = await _prefs();
+              final now = DateTime.now().millisecondsSinceEpoch;
+              final times = (prefs.getStringList(key) ?? <String>[])
+                  .map((s) => int.tryParse(s) ?? 0)
+                  .where((t) => now - t < 24 * 3600000)
+                  .toList();
+              if (times.isEmpty) return 'not in the last 24 h';
+              return '${stamp(DateTime.fromMillisecondsSinceEpoch(times.last))}, ${times.length} runs in 24 h';
+            }
+
+            static Future<void> watchRan() => _ran('watchRuns');
+            static Future<String> watchSummary() => _summary('watchRuns');
+            static Future<String> widgetSummary() => _summary('widgetRuns');
+
+            static Future<String> lastWidgetCheck() async {""")
+
+          sub(jp43, "    final widgetCheck = await JobLog.lastWidgetCheck();\n",
+              "    final widgetCheck = await JobLog.widgetSummary();\n    final watchCheck = await JobLog.watchSummary();\n")
+          sub(jp43, "        'Hourly widget check last ran: $widgetCheck';",
+              "        'Hourly widget check: $widgetCheck\\n'\n        '15-minute missed-slot check: $watchCheck';")
+
+          # --- Low charge reminder: clearer wording, and the widget ring turns green at the reminder level ---
+          sub(lc43, "import 'package:carwingsflutter/background_service.dart';\n",
+              "import 'package:carwingsflutter/background_service.dart';\nimport 'package:carwingsflutter/nissanconnect/widget_data.dart';\n")
+          sub(lc43, "      await notify('Charge is ${battery.batteryPercentage}%',\n          'The car is not plugged in. Reading from ${_when(battery.dateTime)}.');",
+              "      await notify('Low charge: ${battery.batteryPercentage}%',\n          'Below your ${await threshold()}% level and the car is not plugged in. Reading from ${_when(battery.dateTime)}.');")
+          sub(lc43, "    await prefs.setBool(_enabled, value);\n    await prefs.remove(_notified);\n",
+              "    await prefs.setBool(_enabled, value);\n    await prefs.remove(_notified);\n    await WidgetData.saveGreenLevel();\n")
+          sub(lc43, "    await prefs.setInt(_threshold, value);\n    await prefs.remove(_notified);\n",
+              "    await prefs.setInt(_threshold, value);\n    await prefs.remove(_notified);\n    await WidgetData.saveGreenLevel();\n")
+
+          sub(wd43, "    await prefs.setInt('widgetTime', battery.dateTime.millisecondsSinceEpoch);\n    await poke();\n  }\n",
+              r"""    await prefs.setInt('widgetTime', battery.dateTime.millisecondsSinceEpoch);
+              await saveGreenLevel();
+            }
+
+            /// The ring turns green from the low charge reminder level (never lower than 40%)
+            static Future<void> saveGreenLevel() async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.reload();
+              final on = prefs.getBool('lowChargeEnabled') ?? false;
+              final level = prefs.getInt('lowChargeThreshold') ?? 20;
+              await prefs.setInt('widgetGreenFrom', on && level > 40 ? level : 40);
+              await poke();
+            }
+          """)
+
+          sub(cw43, "        long lockTime = 0;\n", "        long lockTime = 0;\n        long greenFrom = 40;\n")
+          sub(cw43, '            lockTime = prefs.getLong("flutter.widgetLockTime", 0);\n',
+              '            lockTime = prefs.getLong("flutter.widgetLockTime", 0);\n            greenFrom = prefs.getLong("flutter.widgetGreenFrom", 40);\n')
+          sub(cw43, "int level = percent < 20 ? RED : (percent < 40 ? AMBER : GREEN);",
+              "int level = percent < 20 ? RED : (percent < greenFrom ? AMBER : GREEN);")
+          sub(cw43, "        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);\n",
+              '        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);\n        launch.putExtra("mtc_tap", "battery");\n')
+
+          # --- Missed slots: wait for the car to answer, log what came back, check every 15 minutes (this phone only) ---
+          cut(cr43, "  /// Called by the hourly check:", "  /// Reads what Nissan already holds", r"""  /// A slot that should have run 15 minutes to 3 hours ago and did not.
+            /// Uses only this phone's clock and its own records, so it never contacts Nissan
+            static Future<List<int>?> overdue() async {
+              if (await Holiday.isActive()) return null;
+              final refresh = await isEnabled();
+              if (!refresh && !(await LowCharge.isEnabled() || await notifyEnabled())) {
+                return null;
+              }
+              final kind = refresh ? 'slot' : 'read';
+              final list = refresh ? slots : readSlots;
+              final prefs = await _prefs();
+              final now = DateTime.now();
+              for (var back = 0; back <= 1; back++) {
+                for (var i = 0; i < list.length; i++) {
+                  final due = DateTime(
+                      now.year, now.month, now.day - back, list[i][0], list[i][1]);
+                  final late = now.difference(due).inMinutes;
+                  if (late < 15 || late > 180) continue;
+                  final last = prefs.getInt('${kind}Last$i') ?? 0;
+                  if (last >= due.millisecondsSinceEpoch - 3600000) continue;
+                  return [i, due.millisecondsSinceEpoch];
+                }
+              }
+              return null;
+            }
+
+            /// Runs a missed slot now (called by the 15-minute check and by the hourly check)
+            static Future<void> catchUp(List<NissanConnectVehicle> vehicles,
+                [String by = 'hourly check']) async {
+              if (vehicles.isEmpty) return;
+              final missed = await overdue();
+              if (missed == null) return;
+              final refresh = await isEnabled();
+              final i = missed[0];
+              final due = DateTime.fromMillisecondsSinceEpoch(missed[1]);
+              await JobLog.add(
+                  'catch-up ($by): ${refresh ? names[i] : readNames[i]} was due ${JobLog.stamp(due)} and did not run');
+              if (refresh) {
+                await run(vehicles, i);
+              } else {
+                await readOnly(vehicles, i);
+              }
+            }
+
+            /// "12 min after its time", for the log, so any drift in Android's timing is visible
+            static String timing(String task) {
+              final all = [
+                [...names, ...['8', '9', '10']],
+                [...readNames, ...['11', '12', '13']],
+              ];
+              List<List<int>>? list;
+              var i = -1;
+              for (var k = 0; k < 2; k++) {
+                final at = all[k].indexOf(task);
+                if (at >= 0) {
+                  i = at % 3;
+                  list = k == 0 ? slots : readSlots;
+                }
+              }
+              if (list == null || i < 0) return '';
+              final now = DateTime.now();
+              var diff = now
+                  .difference(DateTime(now.year, now.month, now.day, list[i][0], list[i][1]))
+                  .inMinutes;
+              if (diff >= 720) diff -= 1440;
+              if (diff < -720) diff += 1440;
+              return diff >= 0
+                  ? ' ($diff min after its time)'
+                  : ' (${-diff} min before its time)';
+            }
+
+            /// After a wake request the car takes a little while to answer: look every 20 seconds for up to 2 minutes
+            static Future<void> _waitForFresh(
+                NissanConnectVehicle vehicle, DateTime asked) async {
+              try {
+                for (var tries = 1; tries <= 6; tries++) {
+                  await Future.delayed(Duration(seconds: 20));
+                  final battery = await vehicle.requestBatteryStatus();
+                  if (battery.dateTime.isAfter(asked.subtract(Duration(seconds: 60)))) {
+                    await JobLog.add(
+                        'car answered after ${tries * 20} s: reading from ${JobLog.stamp(battery.dateTime)}');
+                    return;
+                  }
+                  if (tries == 6) {
+                    await JobLog.add(
+                        'no new reading after 2 min: still ${JobLog.stamp(battery.dateTime)}');
+                  }
+                }
+              } catch (e) {
+                await JobLog.add('waiting for the car failed: ${'$e'.split('\n').first}');
+              }
+            }
+
+          """)
+
+          sub(cr43, "    if (!await _claim('read', slot)) return;\n    await WidgetData.refresh(vehicles);\n",
+              "    if (!await _claim('read', slot)) return;\n    await WidgetData.refresh(vehicles);\n    try {\n      final saved = await vehicles.first.requestBatteryStatus();\n      await JobLog.add(\n          'read: ${saved.batteryPercentage}%, plugged in ${saved.isConnected ? 'yes' : 'no'}, reading from ${JobLog.stamp(saved.dateTime)}');\n    } catch (_) {}\n")
+
+          sub(cr43, "    try {\n      await vehicle.requestBatteryStatusRefresh();\n    } catch (e) {\n      await JobLog.add('wake request failed: ${'$e'.split('\\n').first}');\n    }\n    await WidgetData.refresh(vehicles);\n",
+              "    final asked = DateTime.now();\n    var woke = true;\n    try {\n      await vehicle.requestBatteryStatusRefresh();\n    } catch (e) {\n      woke = false;\n      await JobLog.add('wake request failed: ${'$e'.split('\\n').first}');\n    }\n    if (woke) await _waitForFresh(vehicle, asked);\n    await WidgetData.refresh(vehicles);\n")
+
+          sub(cr43, "    final battery = await vehicle.requestBatteryStatus();\n    if (battery.isConnected && !battery.isCharging) {",
+              "    final battery = await vehicle.requestBatteryStatus();\n    await JobLog.add(\n        'night check: ${battery.batteryPercentage}%, plugged in ${battery.isConnected ? 'yes' : 'no'}, charging ${battery.isCharging ? 'yes' : 'no'}, reading from ${JobLog.stamp(battery.dateTime)}');\n    if (battery.isConnected && !battery.isCharging) {")
+
+          # --- Background service: the 15-minute check, timing in the log ---
+          sub(bs43, "    if (task.startsWith('chargeRefresh')) return true;\n", r"""    if (task.startsWith('chargeRefresh')) return true;
+              if (task == 'slotWatch' || task == '5') {
+                // Only this phone's clock and records are looked at; Nissan is contacted only if a slot was missed
+                await JobLog.watchRan();
+                if (await ChargeRefresh.overdue() == null) return true;
+                try {
+                  final nissanConnect = NissanConnectSession();
+                  await nissanConnect.login(
+                    username: inputData[BackgroundService.username],
+                    password: inputData[BackgroundService.password],
+                  );
+                  await ChargeRefresh.catchUp(nissanConnect.vehicles, '15-minute check');
+                } catch (e) {
+                  await JobLog.add('$task FAILED: ${'$e'.split('\n').first}');
+                  return false;
+                }
+                return true;
+              }
+          """)
+          sub(bs43, "    if (!hourly) await JobLog.add('$task started');",
+              "    if (!hourly) await JobLog.add('$task started${ChargeRefresh.timing(task)}');")
+          sub(bs43, "    if (loginSettings != null && !refresh && (reminder || notify)) {", r"""    if (loginSettings != null && (refresh || reminder || notify)) {
+                // Catches a missed 19:15 / 23:50 / 06:00 slot within about 20 minutes
+                await Workmanager().registerPeriodicTask(
+                  '5',
+                  'slotWatch',
+                  frequency: Duration(minutes: 15),
+                  inputData: {
+                    isWorld: loginSettings.region == CarwingsRegion.World,
+                    username: loginSettings.username,
+                    password: loginSettings.password,
+                    keepAlive: false,
+                  },
+                );
+                await JobLog.add('slotWatch set (every 15 min, checks this phone only)');
+              }
+
+              if (loginSettings != null && !refresh && (reminder || notify)) {""")
+          sub(bs43, "if ((prefs.getBool('scheduleV6') ?? false) && fresh) return;",
+              "if ((prefs.getBool('scheduleV7') ?? false) && fresh) return;")
+          sub(bs43, "await prefs.setBool('scheduleV6', true);", "await prefs.setBool('scheduleV7', true);")
+
+          # --- Android side: remember how the app was opened ---
+          sub(ma43, "    private long pendingTime = 0;\n", "    private long pendingTime = 0;\n    private String launchNote = null;\n")
+          sub(ma43, "    @Override\n    protected void onCreate(Bundle savedInstanceState) {", r"""    private void note(Intent intent, String how) {
+                  String from = "from the launcher or another app";
+                  if (intent != null && intent.hasExtra("mtc_action")) {
+                      from = "from the climate widget";
+                  } else if (intent != null && intent.hasExtra("mtc_tap")) {
+                      from = "from the battery widget";
+                  }
+                  launchNote = "opened " + from + ", " + how;
+              }
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {""")
+          sub(ma43, "        grab(getIntent());\n", '        note(getIntent(), "new start");\n        grab(getIntent());\n')
+          sub(ma43, "        setIntent(intent);\n        grab(intent);\n", '        setIntent(intent);\n        note(intent, "app was already running");\n        grab(intent);\n')
+          sub(ma43, '                    } else if (call.method.equals("toBack")) {',
+              '                    } else if (call.method.equals("launchInfo")) {\n                        String n = launchNote;\n                        launchNote = null;\n                        result.success(n);\n                    } else if (call.method.equals("toBack")) {')
+
+          # --- Dart side: log app opening, screens and sign-in, so odd screens can be explained ---
+          sub(mn43, "import 'package:flutter/material.dart';\n",
+              "import 'package:carwingsflutter/nissanconnect/job_log.dart';\nimport 'package:flutter/material.dart';\nimport 'package:flutter/services.dart';\n")
+          sub(mn43, "class MyAppState extends State<MyApp> {", "class MyAppState extends State<MyApp> with WidgetsBindingObserver {")
+          sub(mn43, "    CustomTheme.load();\n    customThemeColor.addListener(_customColourChanged);\n  }\n", r"""    CustomTheme.load();
+              customThemeColor.addListener(_customColourChanged);
+              WidgetsBinding.instance.addObserver(this);
+              _logLaunch('app started');
+            }
+
+            Future<void> _logLaunch(String what) async {
+              String how = '';
+              try {
+                how = await MethodChannel('mtc/widgets').invokeMethod<String>('launchInfo') ?? '';
+              } catch (_) {}
+              await JobLog.add(how.isEmpty ? what : '$what ($how)');
+            }
+
+            @override
+            void didChangeAppLifecycleState(AppLifecycleState state) {
+              if (state == AppLifecycleState.resumed) {
+                _logLaunch('app brought to the front');
+              } else if (state == AppLifecycleState.paused) {
+                JobLog.add('app sent to the background');
+              }
+            }
+          """)
+          sub(mn43, "    customThemeColor.removeListener(_customColourChanged);\n    super.dispose();",
+              "    customThemeColor.removeListener(_customColourChanged);\n    WidgetsBinding.instance.removeObserver(this);\n    super.dispose();")
+
+          sub(lg43, "import 'package:carwingsflutter/safe_area_scaffold.dart';\n",
+              "import 'package:carwingsflutter/safe_area_scaffold.dart';\nimport 'package:carwingsflutter/nissanconnect/job_log.dart';\n")
+          sub(lg43, "    PreferencesManager.getLoginSettings().then((login) {\n      if (login != null) {\n",
+              "    PreferencesManager.getLoginSettings().then((login) {\n      JobLog.add(login != null\n          ? 'login page: saved sign-in found, signing in automatically'\n          : 'login page: no saved sign-in');\n      if (login != null) {\n")
+          sub(lg43, "          Util.dismissBigLoadingDialog(context);\n\n          ScaffoldMessenger.of(context).showSnackBar(",
+              "          Util.dismissBigLoadingDialog(context);\n          JobLog.add('sign-in failed');\n\n          ScaffoldMessenger.of(context).showSnackBar(")
+
+          sub(mp43, "import 'package:carwingsflutter/nissanconnect/job_log_page.dart';\n",
+              "import 'package:carwingsflutter/nissanconnect/job_log.dart';\nimport 'package:carwingsflutter/nissanconnect/job_log_page.dart';\n")
+          sub(mp43, "  void initState() {\n    _initSelectedVehicle();\n",
+              "  void initState() {\n    JobLog.add('dashboard opened');\n    _initSelectedVehicle();\n")
+          sub(mp43, "    WidgetsBinding.instance.removeObserver(this);\n    super.dispose();",
+              "    JobLog.add('dashboard closed');\n    WidgetsBinding.instance.removeObserver(this);\n    super.dispose();")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
