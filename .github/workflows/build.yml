@@ -6684,6 +6684,190 @@ jobs:
           sub(mp43, "    WidgetsBinding.instance.removeObserver(this);\n    super.dispose();",
               "    JobLog.add('dashboard closed');\n    WidgetsBinding.instance.removeObserver(this);\n    super.dispose();")
 
+          # ---- Low charge alert re-arms on any reading, slider 25-50 and ring colours match it (widget and app),
+          # ---- her read slots 15 min later, notification tracing, copy button, quieter log ----
+          lc44 = LIB + 'low_charge.dart'
+          wd44 = LIB + 'widget_data.dart'
+          cr44 = LIB + 'charge_refresh.dart'
+          jp44 = LIB + 'job_log_page.dart'
+          bl44 = LIB + 'battery_latest.dart'
+          bs44 = 'lib/background_service.dart'
+          mn44 = 'lib/main.dart'
+
+          # --- Low charge: level limited to 25-50, every decision logged, notifications traced ---
+          sub(lc44, "import 'package:carwingsflutter/background_service.dart';\n",
+              "import 'package:carwingsflutter/background_service.dart';\nimport 'package:carwingsflutter/nissanconnect/job_log.dart';\n")
+          sub(lc44, "  static Future<int> threshold() async =>\n      (await _prefs()).getInt(_threshold) ?? 20;\n", r"""  static Future<int> threshold() async {
+              final value = (await _prefs()).getInt(_threshold) ?? 30;
+              return value < 25 ? 25 : (value > 50 ? 50 : value);
+            }
+          """)
+          cut(lc44, "  static Future<void> notify(String title, String body,", "  static String _when(DateTime t) {", r"""  static Future<void> notify(String title, String body,
+                {int id = 1,
+                String channel = 'low_charge',
+                String channelName = 'Low charge reminder'}) async {
+              final plugin = await _plugin();
+              await plugin.show(
+                id,
+                title,
+                body,
+                NotificationDetails(
+                  android: AndroidNotificationDetails(
+                    channel,
+                    channelName,
+                    importance: Importance.high,
+                    priority: Priority.high,
+                    color: Color(0xFF0F4C5C),
+                  ),
+                ),
+              );
+              // Records whether Android is really showing it, to explain a notification that goes missing
+              try {
+                await Future.delayed(Duration(milliseconds: 500));
+                final showing = await _showing(plugin, id);
+                await JobLog.add(
+                    'notification $id "$title" posted, showing now: ${showing ? 'yes' : 'no'}');
+                final prefs = await _prefs();
+                await prefs.setString(
+                    'alertWatch', '$id|$title|${DateTime.now().millisecondsSinceEpoch}');
+              } catch (_) {}
+            }
+
+            static Future<bool> _showing(
+                FlutterLocalNotificationsPlugin plugin, int id) async {
+              final list = await plugin
+                  .resolvePlatformSpecificImplementation<
+                      AndroidFlutterLocalNotificationsPlugin>()
+                  ?.getActiveNotifications();
+              return (list ?? []).any((n) => n.id == id);
+            }
+
+            /// Run by the 15-minute check: notes the first time a notification we posted is no longer showing
+            static Future<void> checkShowing() async {
+              try {
+                final prefs = await _prefs();
+                final watch = prefs.getString('alertWatch');
+                if (watch == null) return;
+                final parts = watch.split('|');
+                final id = int.parse(parts.first);
+                final posted = DateTime.fromMillisecondsSinceEpoch(int.parse(parts.last));
+                final title = parts.sublist(1, parts.length - 1).join('|');
+                final plugin = await _plugin();
+                if (await _showing(plugin, id)) {
+                  if (DateTime.now().difference(posted).inHours >= 36) {
+                    await prefs.remove('alertWatch');
+                  }
+                  return;
+                }
+                await prefs.remove('alertWatch');
+                await JobLog.add(
+                    'notification $id "$title" (posted ${JobLog.stamp(posted)}) is no longer showing');
+              } catch (_) {}
+            }
+
+          """)
+          cut(lc44, "  static Future<void> check(List<NissanConnectVehicle> vehicles) async {", "class LowChargeSettings extends StatefulWidget {", r"""  static Future<void> check(List<NissanConnectVehicle> vehicles) async {
+              if (vehicles.isEmpty || !await isEnabled()) return;
+              final vehicle = vehicles.first;
+              // Stored figure only: this never asks the car for a new reading
+              final battery = await vehicle.requestBatteryStatus();
+              final level = await threshold();
+              final low = battery.batteryPercentage <= level && !battery.isConnected;
+              final prefs = await _prefs();
+              final told = prefs.getBool(_notified) ?? false;
+              String result;
+              if (!low) {
+                await prefs.remove(_notified);
+                result = told ? 'not low, alert re-armed' : 'not low';
+              } else if (!told) {
+                await notify('Low charge: ${battery.batteryPercentage}%',
+                    'Below your $level% level and the car is not plugged in. Reading from ${_when(battery.dateTime)}.');
+                await prefs.setBool(_notified, true);
+                result = 'alert sent';
+              } else {
+                result = 'already alerted, staying quiet';
+              }
+              await JobLog.add(
+                  'low charge check: ${battery.batteryPercentage}%, level $level%, plugged in ${battery.isConnected ? 'yes' : 'no'}, $result');
+            }
+          }
+
+          """)
+          sub(lc44, "  double _level = 20;\n", "  double _level = 30;\n")
+          sub(lc44, "            min: 5,\n            max: 50,\n            divisions: 9,\n",
+              "            min: 25,\n            max: 50,\n            divisions: 5,\n")
+
+          # --- Any reading that shows the car plugged in or above the level re-arms the alert; ring turns green at the level ---
+          sub(wd44, "import 'package:dartnissanconnect/dartnissanconnect.dart';\n",
+              "import 'package:carwingsflutter/nissanconnect/job_log.dart';\nimport 'package:dartnissanconnect/dartnissanconnect.dart';\n")
+          sub(wd44, "    await saveGreenLevel();\n  }\n", "    await saveGreenLevel(battery);\n  }\n")
+          cut(wd44, "  /// The ring turns green from the low charge reminder level", "  /// Reads the figure Nissan has stored", r"""  /// The ring turns green from the low charge reminder level (40% if the reminder is off).
+            /// A reading showing the car plugged in, or above the level, also re-arms the alert
+            static Future<void> saveGreenLevel([NissanConnectBattery? battery]) async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.reload();
+              final on = prefs.getBool('lowChargeEnabled') ?? false;
+              var level = prefs.getInt('lowChargeThreshold') ?? 30;
+              if (level < 25) level = 25;
+              if (level > 50) level = 50;
+              await prefs.setInt('widgetGreenFrom', on ? level : 40);
+              if (battery != null &&
+                  on &&
+                  (prefs.getBool('lowChargeNotified') ?? false) &&
+                  (battery.isConnected || battery.batteryPercentage > level)) {
+                await prefs.remove('lowChargeNotified');
+                await JobLog.add(
+                    'low charge alert re-armed: ${battery.isConnected ? 'car plugged in' : 'level above $level%'}');
+              }
+              await poke();
+            }
+
+          """)
+
+          # --- The app's own ring uses the same colours as the widget ---
+          sub(bl44, "import 'package:flutter/material.dart';\n",
+              "import 'package:flutter/material.dart';\nimport 'package:shared_preferences/shared_preferences.dart';\n")
+          sub(bl44, "  DateTime? _lastRead;\n", "  DateTime? _lastRead;\n\n  int _greenFrom = 40;\n")
+          sub(bl44, "    try {\n      await WidgetData.save(battery!);\n    } catch (_) {}\n    setState(() {",
+              "    try {\n      await WidgetData.save(battery!);\n      final prefs = await SharedPreferences.getInstance();\n      await prefs.reload();\n      _greenFrom = prefs.getInt('widgetGreenFrom') ?? 40;\n    } catch (_) {}\n    setState(() {")
+          sub(bl44, "    if (level < 40) return const Color(0xFFFFC107);", "    if (level < _greenFrom) return const Color(0xFFFFC107);")
+
+          # --- Her phone reads a little later, so it never reads before the waking phone has finished ---
+          sub(cr44, "  static const readSlots = [\n    [19, 35],\n    [0, 10],\n    [6, 20],\n  ];",
+              "  static const readSlots = [\n    [19, 50],\n    [0, 25],\n    [6, 35],\n  ];")
+
+          # --- Background service: watch for a notification going missing, re-set jobs once for the new times ---
+          sub(bs44, "      await JobLog.watchRan();\n      if (await ChargeRefresh.overdue() == null) return true;",
+              "      await JobLog.watchRan();\n      await LowCharge.checkShowing();\n      if (await ChargeRefresh.overdue() == null) return true;")
+          sub(bs44, "if ((prefs.getBool('scheduleV7') ?? false) && fresh) return;",
+              "if ((prefs.getBool('scheduleV8') ?? false) && fresh) return;")
+          sub(bs44, "await prefs.setBool('scheduleV7', true);", "await prefs.setBool('scheduleV8', true);")
+
+          # --- The log page: copy button ---
+          sub(jp44, "import 'package:flutter/material.dart';\n",
+              "import 'package:flutter/material.dart';\nimport 'package:flutter/services.dart';\n")
+          sub(jp44, "          IconButton(icon: Icon(Icons.refresh), onPressed: _load),", r"""          IconButton(
+                      icon: Icon(Icons.copy),
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(
+                            text: '$_summary\n\n${_lines.join('\n')}'));
+                        if (mounted) {
+                          ScaffoldMessenger.of(context)
+                              .showSnackBar(SnackBar(content: Text('Log copied')));
+                        }
+                      },
+                    ),
+                    IconButton(icon: Icon(Icons.refresh), onPressed: _load),""")
+          sub(jp44, "Text('Newest first. Send a screenshot of this page if a job is missing.',",
+              "Text('Newest first. Use the copy button at the top to copy all of it, then paste it into a message.',")
+
+          # --- Quieter log: only note the app coming to the front when it was opened from somewhere ---
+          sub(mn44, "  Future<void> _logLaunch(String what) async {", "  Future<void> _logLaunch(String what, {bool onlyIfOpened = false}) async {")
+          sub(mn44, "    await JobLog.add(how.isEmpty ? what : '$what ($how)');",
+              "    if (how.isEmpty && onlyIfOpened) return;\n    await JobLog.add(how.isEmpty ? what : '$what ($how)');")
+          sub(mn44, "    if (state == AppLifecycleState.resumed) {\n      _logLaunch('app brought to the front');\n    } else if (state == AppLifecycleState.paused) {\n      JobLog.add('app sent to the background');\n    }",
+              "    if (state == AppLifecycleState.resumed) {\n      _logLaunch('app brought to the front', onlyIfOpened: true);\n    }")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
