@@ -6868,6 +6868,573 @@ jobs:
           sub(mn44, "    if (state == AppLifecycleState.resumed) {\n      _logLaunch('app brought to the front');\n    } else if (state == AppLifecycleState.paused) {\n      JobLog.add('app sent to the background');\n    }",
               "    if (state == AppLifecycleState.resumed) {\n      _logLaunch('app brought to the front', onlyIfOpened: true);\n    }")
 
+          # ---- Step 45: new dashboard, charger names, tyre limit, alert wording, jobs, climate widget, holiday note ----
+          cr45 = LIB + 'charge_rates.dart'
+          bl45 = LIB + 'battery_latest.dart'
+          vs45 = LIB + 'vehicle_status_page.dart'
+          tp45 = LIB + 'tyre_pressure.dart'
+          lc45 = LIB + 'low_charge.dart'
+          ho45 = LIB + 'holiday.dart'
+          bs45 = 'lib/background_service.dart'
+          cw45 = JAVA + 'ClimateStatusWidget.java'
+
+          # --- Chargers: a name and a speed each, both editable in Preferences ---
+          write(cr45, r"""import 'package:flutter/material.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          /// The names and speeds of the two chargers
+          class ChargeSetup {
+            ChargeSetup(this.names, this.rates);
+
+            final List<String> names;
+            final List<double> rates;
+          }
+
+          /// Charging speed as percent of the battery per hour, for the two chargers
+          class ChargeRates {
+            static const defaultNissan = 6.0;
+            static const defaultOutside = 16.5;
+            static const defaultNames = ['Nissan charger', 'Outside charger'];
+            static const _nissan = 'rateNissan';
+            static const _outside = 'rateOutside';
+            static const _nameNissan = 'nameNissan';
+            static const _nameOutside = 'nameOutside';
+
+            static Future<List<double>> get() async {
+              final prefs = await SharedPreferences.getInstance();
+              return [
+                prefs.getDouble(_nissan) ?? defaultNissan,
+                prefs.getDouble(_outside) ?? defaultOutside,
+              ];
+            }
+
+            static Future<ChargeSetup> setup() async {
+              final prefs = await SharedPreferences.getInstance();
+              final first = (prefs.getString(_nameNissan) ?? '').trim();
+              final second = (prefs.getString(_nameOutside) ?? '').trim();
+              return ChargeSetup(
+                [
+                  first.isEmpty ? defaultNames[0] : first,
+                  second.isEmpty ? defaultNames[1] : second,
+                ],
+                [
+                  prefs.getDouble(_nissan) ?? defaultNissan,
+                  prefs.getDouble(_outside) ?? defaultOutside,
+                ],
+              );
+            }
+
+            static Future<void> set(bool nissan, double value) async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setDouble(nissan ? _nissan : _outside, value);
+            }
+
+            static Future<void> setName(bool nissan, String name) async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString(nissan ? _nameNissan : _nameOutside, name.trim());
+            }
+
+            static String text(double rate) =>
+                rate % 1 == 0 ? rate.toInt().toString() : rate.toStringAsFixed(1);
+          }
+
+          class ChargeRateTile extends StatefulWidget {
+            ChargeRateTile(this.nissan);
+
+            final bool nissan;
+
+            @override
+            State<ChargeRateTile> createState() => _ChargeRateTileState();
+          }
+
+          class _ChargeRateTileState extends State<ChargeRateTile> {
+            double _rate = 0;
+            String _name = '';
+
+            @override
+            void initState() {
+              super.initState();
+              _name = ChargeRates.defaultNames[widget.nissan ? 0 : 1];
+              _load();
+            }
+
+            Future<void> _load() async {
+              final setup = await ChargeRates.setup();
+              final i = widget.nissan ? 0 : 1;
+              if (mounted) {
+                setState(() {
+                  _rate = setup.rates[i];
+                  _name = setup.names[i];
+                });
+              }
+            }
+
+            Future<void> _edit() async {
+              final nameController = TextEditingController(text: _name);
+              final rateController = TextEditingController(text: ChargeRates.text(_rate));
+              final saved = await showDialog<bool>(
+                context: context,
+                builder: (dialog) => AlertDialog(
+                  title: Text('Charger name and speed'),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      TextField(
+                        controller: nameController,
+                        autofocus: true,
+                        textCapitalization: TextCapitalization.sentences,
+                        decoration: InputDecoration(labelText: 'Name'),
+                      ),
+                      TextField(
+                        controller: rateController,
+                        keyboardType: TextInputType.numberWithOptions(decimal: true),
+                        decoration:
+                            InputDecoration(labelText: 'Percent of battery per hour'),
+                      ),
+                    ],
+                  ),
+                  actions: <Widget>[
+                    TextButton(
+                        onPressed: () => Navigator.pop(dialog, false),
+                        child: Text('Cancel')),
+                    TextButton(
+                        onPressed: () => Navigator.pop(dialog, true),
+                        child: Text('Save')),
+                  ],
+                ),
+              );
+              if (saved != true) return;
+              await ChargeRates.setName(widget.nissan, nameController.text);
+              final value = double.tryParse(rateController.text.replaceAll(',', '.'));
+              if (value != null && value >= 1 && value <= 50) {
+                await ChargeRates.set(widget.nissan, value);
+              }
+              await _load();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return ListTile(
+                leading: Icon(widget.nissan ? Icons.power : Icons.ev_station),
+                title: Text(_name),
+                subtitle: Text(
+                    '${ChargeRates.text(_rate)}% per hour (about ${(_rate * 0.4).toStringAsFixed(1)} kW). Used for the charging times. Tap to change the name or speed.'),
+                onTap: _edit,
+              );
+            }
+          }
+          """)
+
+          # --- Dashboard: bigger ring, clearer range, charging times in whole hours ---
+          cut(bl45, "  Widget _fullTime(String label, double level, double rate, bool bold) {", "  Widget _plug() {", r"""  /// Whole hours to 100%, as [value, unit]. Minutes would suggest accuracy that is not there.
+            List<String> _hours(double level, double rate) {
+              if (level >= 99.5) return ['Full', ''];
+              if (rate <= 0) return ['-', ''];
+              final hours = ((100 - level) / rate).round();
+              if (hours < 1) return ['<1', 'hr'];
+              return ['$hours', hours == 1 ? 'hr' : 'hrs'];
+            }
+
+            Widget _chargeColumn(String name, List<String> time) {
+              return Column(
+                children: <Widget>[
+                  Text(
+                    name,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white70, fontSize: 12.0),
+                  ),
+                  const SizedBox(height: 2.0),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: <Widget>[
+                      Text(
+                        time[0],
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 26.0,
+                            fontWeight: FontWeight.w600),
+                      ),
+                      if (time[1].isNotEmpty)
+                        Text(' ${time[1]}',
+                            style: TextStyle(color: Colors.white, fontSize: 14.0)),
+                    ],
+                  ),
+                ],
+              );
+            }
+
+            Widget _rangeRow(String value, String label) {
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  Text(
+                    value,
+                    style: TextStyle(
+                        color: Colors.white, fontSize: 30.0, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(width: 6.0),
+                  Text(label, style: TextStyle(color: Colors.white70, fontSize: 12.0)),
+                ],
+              );
+            }
+
+          """)
+          sub(bl45, "        Text(label, style: TextStyle(color: Colors.white, fontSize: 12.0)),\n      ],\n    );\n  }\n\n  Color _ringColour",
+              "        Text(label,\n            style: TextStyle(\n                color: Colors.white,\n                fontSize: 13.0,\n                fontWeight: FontWeight.bold)),\n      ],\n    );\n  }\n\n  Color _ringColour")
+          cut(bl45, "  _withValues(\n    DateTime? date,", "  @override\n  Widget build(BuildContext context) {", r"""  _withValues(
+              DateTime? date,
+              bool isCharging,
+              String batteryPercentage,
+              String cruisingRangeAcOffKm,
+              String cruisingRangeAcOffMiles,
+              String cruisingRangeAcOnKm,
+              String cruisingRangeAcOnMiles,
+              Duration? timeToFullSlow,
+              Duration? timeToFullNormal,
+              Duration? timeToFullFast,
+              String? chargingkWLevelText,
+              String? chargingRemainingText,
+            ) {
+              final level =
+                  double.tryParse(batteryPercentage.replaceAll('%', '').trim()) ?? 0.0;
+              final rangeOff =
+                  '${_generalSettings.useMiles ? cruisingRangeAcOffMiles : cruisingRangeAcOffKm}'
+                      .replaceAll(' mi', '')
+                      .replaceAll(' km', '');
+              final rangeOn =
+                  '${_generalSettings.useMiles ? cruisingRangeAcOnMiles : cruisingRangeAcOnKm}'
+                      .replaceAll(' mi', '')
+                      .replaceAll(' km', '');
+              final ringColour = _ringColour(batteryPercentage);
+              return Column(
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16.0, 12.0, 16.0, 10.0),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: <Widget>[
+                        Flexible(
+                          child: FittedBox(
+                            alignment: Alignment.center,
+                            fit: BoxFit.scaleDown,
+                            child: SleekCircularSlider(
+                              appearance: CircularSliderAppearance(
+                                size: 200.0,
+                                angleRange: 360,
+                                startAngle: 90,
+                                customWidths: CustomSliderWidths(
+                                  trackWidth: 12,
+                                  progressBarWidth: 12,
+                                  handlerSize: 2,
+                                ),
+                                customColors: CustomSliderColors(
+                                  progressBarColors: [ringColour, ringColour],
+                                  hideShadow: true,
+                                  dotColor: Theme.of(context).primaryColor,
+                                  trackColor: Colors.white24,
+                                  shadowColor: Colors.white,
+                                ),
+                              ),
+                              min: 0,
+                              max: 100,
+                              innerWidget: (double percentage) {
+                                return Center(
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: <Widget>[
+                                      _plug(),
+                                      Text(
+                                        'Battery level',
+                                        style: TextStyle(
+                                            color: Colors.white70, fontSize: 13.0),
+                                      ),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment: CrossAxisAlignment.baseline,
+                                        textBaseline: TextBaseline.alphabetic,
+                                        children: <Widget>[
+                                          Text(
+                                            '${percentage.floor()}',
+                                            style: TextStyle(
+                                                fontSize: 52.0,
+                                                fontWeight: FontWeight.w600,
+                                                color: ringColour),
+                                          ),
+                                          Text(
+                                            '%',
+                                            style: TextStyle(
+                                                fontSize: 22.0, color: ringColour),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                              initialValue: double.parse(
+                                batteryPercentage.replaceAll('%', ''),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12.0),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(Icons.access_time, color: Colors.white70, size: 16.0),
+                                const SizedBox(width: 4.0),
+                                Text(
+                                  date != null ? DateFormat("EEE H:mm").format(date) : '-',
+                                  style: TextStyle(color: Colors.white70, fontSize: 13.0),
+                                ),
+                                _isLoading
+                                    ? WidgetRotater(
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          icon: Icon(Icons.refresh, color: Colors.white),
+                                          onPressed: () => {},
+                                        ),
+                                      )
+                                    : IconButton(
+                                        visualDensity: VisualDensity.compact,
+                                        icon: Icon(Icons.refresh, color: Colors.white),
+                                        onPressed: _update,
+                                      ),
+                              ],
+                            ),
+                            const SizedBox(height: 4.0),
+                            Text(
+                              'Ideal range (${_generalSettings.useMiles ? 'miles' : 'km'})',
+                              style: TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 13.0,
+                                  fontWeight: FontWeight.w600),
+                            ),
+                            const SizedBox(height: 6.0),
+                            _rangeRow(rangeOff, 'without A/C'),
+                            const SizedBox(height: 4.0),
+                            _rangeRow(rangeOn, 'with A/C'),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 16.0),
+                    padding: const EdgeInsets.fromLTRB(16.0, 14.0, 16.0, 16.0),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(16.0),
+                    ),
+                    child: Column(
+                      children: <Widget>[
+                        Text(
+                          'Charging times to 100% (approx)',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 13.0,
+                              fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 10.0),
+                        FutureBuilder<ChargeSetup>(
+                          future: ChargeRates.setup(),
+                          initialData: ChargeSetup(ChargeRates.defaultNames,
+                              [ChargeRates.defaultNissan, ChargeRates.defaultOutside]),
+                          builder: (context, snapshot) {
+                            final setup = snapshot.data!;
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Expanded(
+                                  child: _chargeColumn(
+                                      setup.names[0], _hours(level, setup.rates[0])),
+                                ),
+                                const SizedBox(width: 12.0),
+                                Expanded(
+                                  child: _chargeColumn(
+                                      setup.names[1], _hours(level, setup.rates[1])),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 4.0),
+                ],
+              );
+            }
+
+          """)
+
+          # --- Lock, doors and tyres card: centred, bigger car ---
+          sub(vs45, "    final limit = _recommended * 0.9;", "    final limit = (_recommended * 0.9).roundToDouble();")
+          cut(vs45, "    final title = lock == 'locked'", "    final titleColour = lock == 'locked'", r"""    final title = lock == 'locked'
+                  ? 'Car locked'
+                  : lock == 'unlocked'
+                      ? 'Car unlocked'
+                      : 'Lock status unknown';
+          """)
+          sub(vs45, "      margin: const EdgeInsets.fromLTRB(8.0, 0.0, 8.0, 8.0),", "      margin: const EdgeInsets.fromLTRB(16.0, 10.0, 16.0, 16.0),")
+          cut(vs45, "            ListTile(\n              title: Text(title,", "            Center(\n              child: ConstrainedBox(", r"""            InkWell(
+                        onTap: _load,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16.0, 14.0, 16.0, 4.0),
+                          child: Column(
+                            children: <Widget>[
+                              SizedBox(
+                                width: double.infinity,
+                                child: Stack(
+                                alignment: Alignment.center,
+                                children: <Widget>[
+                                  Text(title,
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                          color: titleColour,
+                                          fontSize: 20.0,
+                                          fontWeight: FontWeight.bold)),
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: _loading
+                                        ? SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                                strokeWidth: 2))
+                                        : Text(
+                                            updated == null
+                                                ? ''
+                                                : DateFormat('EEE H:mm')
+                                                    .format(updated.toLocal()),
+                                            style: TextStyle(fontSize: 12.0)),
+                                  ),
+                                ],
+                              ),
+                              ),
+                              const SizedBox(height: 4.0),
+                              Text(
+                                detail,
+                                textAlign: TextAlign.center,
+                                style: open.isNotEmpty
+                                    ? TextStyle(
+                                        color: Colors.orange,
+                                        fontWeight: FontWeight.bold)
+                                    : null,
+                              ),
+                              if (anyTyre) ...[
+                                const SizedBox(height: 14.0),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: <Widget>[
+                                    Icon(
+                                      tyresLow ? Icons.warning_amber : Icons.check_circle,
+                                      size: 16.0,
+                                      color: tyresLow ? Colors.orange : Colors.green,
+                                    ),
+                                    const SizedBox(width: 4.0),
+                                    Text(
+                                      tyresLow
+                                          ? 'Tyre pressure LOW$old'
+                                          : 'Tyre pressure OK$old',
+                                      style: TextStyle(
+                                        color: tyresLow ? Colors.orange : Colors.green,
+                                        fontWeight: tyresLow
+                                            ? FontWeight.bold
+                                            : FontWeight.normal,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+          """)
+          sub(vs45, "constraints: BoxConstraints(maxWidth: 190.0),", "constraints: BoxConstraints(maxWidth: 240.0),")
+          sub(vs45, "'Tyres: ${psiText(_recommended)} psi recommended, amber below ${psiText(limit)}.'",
+              "'Tyres: Recommended ${psiText(_recommended)} psi. Warns below ${psiText(limit)}.'")
+
+          # --- Tyre alert uses the same whole-number limit ---
+          sub(tp45, "    final limit = recommended * 0.9;", "    final limit = (recommended * 0.9).roundToDouble();")
+          sub(tp45, "Warns below ${psiText(_psi * 0.9)} psi (90%)", "Warns below ${psiText((_psi * 0.9).roundToDouble())} psi (about 90%)")
+
+          # --- Low charge alert: shorter, and the whole text shows when it is expanded ---
+          sub(lc45, "          'Below your $level% level and the car is not plugged in. Reading from ${_when(battery.dateTime)}.');",
+              "          'Below your $level% level and car not plugged in.\\nReading from ${_when(battery.dateTime)}.');")
+          sub(lc45, "          color: Color(0xFF0F4C5C),\n        ),\n      ),\n    );\n    // Records whether",
+              "          color: Color(0xFF0F4C5C),\n          styleInformation: BigTextStyleInformation(body),\n        ),\n      ),\n    );\n    // Records whether")
+
+          # --- Jobs are only set again when something changed, or if they seem to have stopped ---
+          cut(bs45, "  /// Re-registers the jobs once after the schedule changed", "  /// Starts or stops the background task to match the settings", r"""  /// Sets the jobs again only after an update changed the schedule, or if they seem to have stopped.
+            /// (Android runs the first run of a daily job a day late, so setting them again too
+            /// often meant the slots never fired on their own.)
+            static Future<void> migrate() async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.reload();
+              final now = DateTime.now().millisecondsSinceEpoch;
+              final lastSync = prefs.getInt('lastSync') ?? 0;
+              final lastCheck = prefs.getInt('lastWidgetCheck') ?? 0;
+              final newest = lastSync > lastCheck ? lastSync : lastCheck;
+              final silent = now - newest > 12 * 3600 * 1000;
+              if ((prefs.getBool('scheduleV8') ?? false) && !silent) return;
+              if (silent) {
+                await JobLog.add(
+                    'background jobs seem to have stopped (no check for 12 h), setting them again');
+              }
+              try {
+                await LowCharge.requestPermission();
+              } catch (_) {}
+              await sync();
+              await prefs.setBool('scheduleV8', true);
+            }
+
+          """)
+
+          # --- Holiday mode: the car goes quiet after about two weeks unused ---
+          sub(ho45, "    if (date == null) return;\n    await Holiday.set(DateTime(date.year, date.month, date.day, 23, 59));\n    await _load();",
+              r"""    if (date == null) return;
+              await Holiday.set(DateTime(date.year, date.month, date.day, 23, 59));
+              await _load();
+              if (date.difference(now).inDays >= 14 && mounted) {
+                await showDialog<void>(
+                  context: context,
+                  builder: (dialog) => AlertDialog(
+                    title: Text('Away for two weeks or more'),
+                    content: Text(
+                        'Nissan says the car stops talking to its servers after about two weeks without being driven. When you are back, switch the car on once to bring it back.'),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(dialog), child: Text('OK')),
+                    ],
+                  ),
+                );
+              }""")
+          sub(ho45, "          : 'On until ${Holiday.text(_until!)}. No wake-ups or charge alerts.'),",
+              "          : 'On until ${Holiday.text(_until!)}. No wake-ups or charge alerts.${_until!.difference(DateTime.now()).inDays >= 14 ? ' After two weeks unused the car goes quiet: switch it on once when you are back.' : ''}'),")
+
+          # --- Climate widget: after the car's own time limit, say OFF (assumed) instead of UNKNOWN ---
+          sub(cw45, "    private static final long ON_LIMIT = 20L * 60L * 1000L;",
+              "    // The car stops climate by itself: 15 minutes unplugged, 2 hours while plugged in\n    private static final long ON_LIMIT_UNPLUGGED = 20L * 60L * 1000L;\n    private static final long ON_LIMIT_PLUGGED = 125L * 60L * 1000L;")
+          sub(cw45, "        long target = -1;\n        try {",
+              "        long target = -1;\n        boolean plugged = false;\n        try {\n            plugged = prefs.getBoolean(\"flutter.widgetPlugged\", false);")
+          sub(cw45, "        String status;\n        String since = \"\";\n        int fanColour;\n        if (time == 0) {",
+              "        long limit = plugged ? ON_LIMIT_PLUGGED : ON_LIMIT_UNPLUGGED;\n        boolean assumed = false;\n        String status;\n        String since = \"\";\n        int fanColour;\n        if (time == 0) {")
+          sub(cw45, "        } else if (on && start > 0 && now - start > ON_LIMIT) {\n            status = \"UNKNOWN\";\n            fanColour = GREY;",
+              "        } else if (on && start > 0 && now - start > limit) {\n            status = \"OFF\";\n            assumed = true;\n            fanColour = GREY;")
+          sub(cw45, "boolean stopNow = time != 0 && on && !(start > 0 && now - start > ON_LIMIT);",
+              "boolean stopNow = time != 0 && on && !(start > 0 && now - start > limit);")
+          sub(cw45, "views.setTextViewText(R.id.climate_time, since.isEmpty() ? when : since);",
+              "views.setTextViewText(R.id.climate_time,\n                    since.isEmpty() ? (assumed ? when + \" (assumed)\" : when) : since);")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
@@ -6884,6 +7451,34 @@ jobs:
         run: |
           flutter pub add flutter_local_notifications:18.0.1
           flutter pub get
+          python3 - <<'LIBPATCH'
+          import glob, os, sys
+          roots = [os.environ.get('PUB_CACHE') or '', os.path.expanduser('~/.pub-cache')]
+          files = []
+          for r in roots:
+              if r:
+                  files += glob.glob(r + '/git/dartnissanconnect-*/lib/src/nissanconnect_session.dart')
+          files = sorted(set(files)) if len(sys.argv) < 2 else [sys.argv[1]]
+          if len(files) != 1:
+              print('Library patch skipped: found', len(files), 'copies of the library')
+              sys.exit(0)
+          p = files[0]
+          s = open(p).read()
+          a = s.find('    vehicles = [];')
+          b = s.find('    return vehicle = vehicles.first;')
+          if a < 0 or b < a:
+              print('Library patch skipped: sign-in code not as expected')
+              sys.exit(0)
+          seg = s[a:b]
+          seg = seg.replace('    vehicles = [];', '    final found = <NissanConnectVehicle>[];', 1)
+          seg = seg.replace('vehicles.add(', 'found.add(').replace('vehicles.length + 1', 'found.length + 1')
+          if 'vehicles' in seg:
+              print('Library patch skipped: unexpected sign-in code')
+              sys.exit(0)
+          s = s[:a] + seg + '    vehicles = found;\n' + s[b:]
+          open(p, 'w').write(s)
+          print('Library patch applied: one sign-in at a time can no longer add the car twice')
+          LIBPATCH
           flutter build apk --release --target-platform android-arm64
 
       - uses: actions/upload-artifact@v4
