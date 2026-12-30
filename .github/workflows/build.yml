@@ -7112,7 +7112,7 @@ jobs:
               return Column(
                 children: <Widget>[
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16.0, 12.0, 16.0, 10.0),
+                    padding: const EdgeInsets.fromLTRB(16.0, 4.0, 16.0, 4.0),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: <Widget>[
@@ -7122,18 +7122,18 @@ jobs:
                             fit: BoxFit.scaleDown,
                             child: SleekCircularSlider(
                               appearance: CircularSliderAppearance(
-                                size: 200.0,
+                                size: 176.0,
                                 angleRange: 360,
-                                startAngle: 90,
+                                startAngle: 270,
                                 customWidths: CustomSliderWidths(
-                                  trackWidth: 12,
-                                  progressBarWidth: 12,
+                                  trackWidth: 16,
+                                  progressBarWidth: 16,
                                   handlerSize: 2,
                                 ),
                                 customColors: CustomSliderColors(
                                   progressBarColors: [ringColour, ringColour],
                                   hideShadow: true,
-                                  dotColor: Theme.of(context).primaryColor,
+                                  dotColor: Colors.transparent,
                                   trackColor: Colors.white24,
                                   shadowColor: Colors.white,
                                 ),
@@ -7159,14 +7159,14 @@ jobs:
                                           Text(
                                             '${percentage.floor()}',
                                             style: TextStyle(
-                                                fontSize: 52.0,
+                                                fontSize: 48.0,
                                                 fontWeight: FontWeight.w600,
                                                 color: ringColour),
                                           ),
                                           Text(
                                             '%',
                                             style: TextStyle(
-                                                fontSize: 22.0, color: ringColour),
+                                                fontSize: 20.0, color: ringColour),
                                           ),
                                         ],
                                       ),
@@ -7227,7 +7227,7 @@ jobs:
                   ),
                   Container(
                     margin: const EdgeInsets.symmetric(horizontal: 16.0),
-                    padding: const EdgeInsets.fromLTRB(16.0, 14.0, 16.0, 16.0),
+                    padding: const EdgeInsets.fromLTRB(16.0, 12.0, 16.0, 12.0),
                     decoration: BoxDecoration(
                       color: Colors.white.withOpacity(0.12),
                       borderRadius: BorderRadius.circular(16.0),
@@ -7242,7 +7242,7 @@ jobs:
                               fontSize: 13.0,
                               fontWeight: FontWeight.w600),
                         ),
-                        const SizedBox(height: 10.0),
+                        const SizedBox(height: 8.0),
                         FutureBuilder<ChargeSetup>(
                           future: ChargeRates.setup(),
                           initialData: ChargeSetup(ChargeRates.defaultNames,
@@ -7268,7 +7268,6 @@ jobs:
                       ],
                     ),
                   ),
-                  const SizedBox(height: 4.0),
                 ],
               );
             }
@@ -7283,11 +7282,11 @@ jobs:
                       ? 'Car unlocked'
                       : 'Lock status unknown';
           """)
-          sub(vs45, "      margin: const EdgeInsets.fromLTRB(8.0, 0.0, 8.0, 8.0),", "      margin: const EdgeInsets.fromLTRB(16.0, 10.0, 16.0, 16.0),")
+          sub(vs45, "      margin: const EdgeInsets.fromLTRB(8.0, 0.0, 8.0, 8.0),", "      margin: const EdgeInsets.fromLTRB(16.0, 8.0, 16.0, 12.0),")
           cut(vs45, "            ListTile(\n              title: Text(title,", "            Center(\n              child: ConstrainedBox(", r"""            InkWell(
                         onTap: _load,
                         child: Padding(
-                          padding: const EdgeInsets.fromLTRB(16.0, 14.0, 16.0, 4.0),
+                          padding: const EdgeInsets.fromLTRB(16.0, 12.0, 16.0, 0.0),
                           child: Column(
                             children: <Widget>[
                               SizedBox(
@@ -7330,7 +7329,7 @@ jobs:
                                     : null,
                               ),
                               if (anyTyre) ...[
-                                const SizedBox(height: 14.0),
+                                const SizedBox(height: 10.0),
                                 Row(
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: <Widget>[
@@ -7359,12 +7358,26 @@ jobs:
                         ),
                       ),
           """)
-          sub(vs45, "constraints: BoxConstraints(maxWidth: 190.0),", "constraints: BoxConstraints(maxWidth: 240.0),")
+          sub(vs45, "constraints: BoxConstraints(maxWidth: 190.0),", "constraints: BoxConstraints(maxWidth: _carWidth(context)),")
+          sub(vs45, "  @override\n  Widget build(BuildContext context) {\n    final doors = _doors;", r"""  /// The car takes the height that is left, so the dashboard fits one screen
+            double _carWidth(BuildContext context) {
+              final room = MediaQuery.of(context).size.height - 72.0 - kToolbarHeight - 420.0;
+              return room.clamp(170.0, 264.0).toDouble() * 360.0 / 500.0;
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final doors = _doors;""")
+          # a tyre showing as 33 psi is not low: compare whole psi
+          sub(vs45, "final tyresLow = psi.any((value) => value != null && value < limit);", "final tyresLow = psi.any((value) => value != null && value.round() < limit);")
+          sub(vs45, "color: value != null && value < lowPsi ? warning : textColour,", "color: value != null && value.round() < lowPsi ? warning : textColour,")
+          sub(vs45, "            fontSize: 26.0,\n            fontWeight: FontWeight.bold,\n            color: value != null", "            fontSize: 30.0,\n            fontWeight: FontWeight.bold,\n            color: value != null")
           sub(vs45, "'Tyres: ${psiText(_recommended)} psi recommended, amber below ${psiText(limit)}.'",
               "'Tyres: Recommended ${psiText(_recommended)} psi. Warns below ${psiText(limit)}.'")
 
           # --- Tyre alert uses the same whole-number limit ---
           sub(tp45, "    final limit = recommended * 0.9;", "    final limit = (recommended * 0.9).roundToDouble();")
+          sub(tp45, "      if (psi < limit) low.add(", "      if (psi.round() < limit) low.add(")
           sub(tp45, "Warns below ${psiText(_psi * 0.9)} psi (90%)", "Warns below ${psiText((_psi * 0.9).roundToDouble())} psi (about 90%)")
 
           # --- Low charge alert: shorter, and the whole text shows when it is expanded ---
