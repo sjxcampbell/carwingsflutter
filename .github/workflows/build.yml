@@ -7370,10 +7370,37 @@ jobs:
               final doors = _doors;""")
           # a tyre showing as 33 psi is not low: compare whole psi
           sub(vs45, "final tyresLow = psi.any((value) => value != null && value < limit);", "final tyresLow = psi.any((value) => value != null && value.round() < limit);")
-          sub(vs45, "color: value != null && value < lowPsi ? warning : textColour,", "color: value != null && value.round() < lowPsi ? warning : textColour,")
-          sub(vs45, "            fontSize: 26.0,\n            fontWeight: FontWeight.bold,\n            color: value != null", "            fontSize: 30.0,\n            fontWeight: FontWeight.bold,\n            color: value != null")
           sub(vs45, "'Tyres: ${psiText(_recommended)} psi recommended, amber below ${psiText(limit)}.'",
               "'Tyres: Recommended ${psiText(_recommended)} psi. Warns below ${psiText(limit)}.'")
+
+          # Tyre readings on the car: the number big, "psi" under it
+          cut(vs45, "      final painter = TextPainter(\n        text: TextSpan(\n          text: value == null", "      painter.paint(\n          canvas, centres[i]", r"""      final labelColour =
+                    value != null && value.round() < lowPsi ? warning : textColour;
+                final painter = TextPainter(
+                  text: TextSpan(
+                    children: <TextSpan>[
+                      TextSpan(
+                        text: value == null ? '-' : value.toStringAsFixed(0),
+                        style: TextStyle(
+                          fontSize: 40.0,
+                          fontWeight: FontWeight.bold,
+                          color: labelColour,
+                        ),
+                      ),
+                      TextSpan(
+                        text: '\npsi',
+                        style: TextStyle(
+                          fontSize: 22.0,
+                          fontWeight: FontWeight.w600,
+                          color: labelColour,
+                        ),
+                      ),
+                    ],
+                  ),
+                  textAlign: TextAlign.center,
+                  textDirection: TextDirection.ltr,
+                )..layout();
+          """)
 
           # --- Tyre alert uses the same whole-number limit ---
           sub(tp45, "    final limit = recommended * 0.9;", "    final limit = (recommended * 0.9).roundToDouble();")
