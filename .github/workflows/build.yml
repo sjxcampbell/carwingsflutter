@@ -7657,6 +7657,10 @@ jobs:
 
           """)
 
+          # --- Step 49: battery widget: "mls" instead of "miles", which was being cut off ---
+          sub(JAVA + 'ChargeWidget.java', 'views.setTextViewText(R.id.widget_unit, range.substring(gap + 1));',
+              'views.setTextViewText(R.id.widget_unit, range.substring(gap + 1).replace("miles", "mls"));')
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
