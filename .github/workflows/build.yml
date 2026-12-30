@@ -7546,6 +7546,103 @@ jobs:
           # Holiday wording
           sub(LIB + 'holiday.dart', 'After two weeks unused the car goes quiet', 'After two weeks without being driven the car goes quiet')
 
+          # --- Step 47: battery widget: status across the top; range, unit and time beside the ring; fixed text sizes ---
+          def text47(name, size, extra='', colour='#FFFFFFFF', bold=True):
+              return f'''<TextView
+              android:id="@+id/{name}"
+              android:layout_width="wrap_content"
+              android:layout_height="wrap_content"
+              android:gravity="center"
+              android:includeFontPadding="false"
+              android:maxLines="1"
+              android:textColor="{colour}"
+              android:textSize="{size}dp"''' + ('\n    android:textStyle="bold"' if bold else '') + extra + ' />\n'
+
+          write(RES + 'layout/widget_charge.xml', '''<?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/widget_root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/widget_bg"
+              android:padding="6dp">
+
+          ''' + text47('widget_status', 12, '\n    android:layout_gravity="top|center_horizontal"\n    android:layout_marginStart="10dp"\n    android:layout_marginTop="2dp"\n    android:text="Open the app"') + '''
+          <LinearLayout
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:layout_marginStart="8dp"
+              android:layout_marginTop="18dp"
+              android:layout_marginBottom="19dp"
+              android:gravity="center_vertical"
+              android:orientation="horizontal">
+
+              <FrameLayout
+                  android:layout_width="54dp"
+                  android:layout_height="54dp">
+
+                  <ImageView
+                      android:id="@+id/widget_ring"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent"
+                      android:scaleType="fitCenter" />
+
+          ''' + text47('widget_percent', 17, '\n    android:layout_gravity="center"\n    android:text="--"') + '''    </FrameLayout>
+
+              <LinearLayout
+                  android:layout_width="0dp"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="6dp"
+                  android:layout_weight="1"
+                  android:gravity="center_horizontal"
+                  android:orientation="vertical">
+
+          ''' + text47('widget_range', 26, '\n    android:visibility="gone"')
+              + text47('widget_unit', 12, '\n    android:visibility="gone"', bold=False)
+              + text47('widget_time', 12, '\n    android:layout_marginTop="1dp"', colour='#FFB0BEC5', bold=False) + '''    </LinearLayout>
+          </LinearLayout>
+
+          <ImageView
+              android:layout_width="16dp"
+              android:layout_height="16dp"
+              android:layout_gravity="top|start"
+              android:src="@mipmap/ic_launcher" />
+
+          <LinearLayout
+              android:id="@+id/widget_lock_row"
+              android:layout_width="wrap_content"
+              android:layout_height="wrap_content"
+              android:layout_gravity="bottom|center_horizontal"
+              android:gravity="center_vertical"
+              android:orientation="horizontal"
+              android:visibility="gone">
+
+              <ImageView
+                  android:id="@+id/widget_lock"
+                  android:layout_width="16dp"
+                  android:layout_height="16dp" />
+
+          ''' + text47('widget_lock_text', 14, '\n    android:layout_marginStart="5dp"') + '''</LinearLayout>
+          </FrameLayout>
+          ''')
+
+          cj47 = JAVA + 'ChargeWidget.java'
+          sub(cj47, 'views.setViewVisibility(R.id.widget_range, android.view.View.GONE);\n            } else {\n                int level',
+              'views.setViewVisibility(R.id.widget_range, android.view.View.GONE);\n                views.setViewVisibility(R.id.widget_unit, android.view.View.GONE);\n            } else {\n                int level')
+          cut(cj47, '                // Ideal range with A/C: number big, unit small', '            }\n            if (lock != null',
+              '''                // Ideal range with A/C: number big, unit small underneath
+                          String range = context
+                                  .getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                                  .getString("flutter.widgetRange", "");
+                          int gap = range.indexOf(' ');
+                          int shown = gap > 0 ? android.view.View.VISIBLE : android.view.View.GONE;
+                          if (gap > 0) {
+                              views.setTextViewText(R.id.widget_range, range.substring(0, gap));
+                              views.setTextViewText(R.id.widget_unit, range.substring(gap + 1));
+                          }
+                          views.setViewVisibility(R.id.widget_range, shown);
+                          views.setViewVisibility(R.id.widget_unit, shown);
+          ''')
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
