@@ -7475,6 +7475,77 @@ jobs:
           sub(cw45, "views.setTextViewText(R.id.climate_time, since.isEmpty() ? when : since);",
               "views.setTextViewText(R.id.climate_time,\n                    since.isEmpty() ? (assumed ? when + \" (assumed)\" : when) : since);")
 
+          # --- Step 46: battery widget shows the range with A/C; reading time moves to the top corner ---
+          wd46 = LIB + 'widget_data.dart'
+          sub(wd46, "import 'package:carwingsflutter/nissanconnect/job_log.dart';",
+              "import 'package:carwingsflutter/nissanconnect/job_log.dart';\nimport 'package:carwingsflutter/preferences_manager.dart';")
+          sub(wd46, "    await saveGreenLevel(battery);\n",
+              r"""    try {
+                final miles = (await PreferencesManager.getGeneralSettings()).useMiles;
+                final text =
+                    '${miles ? battery.cruisingRangeAcOnMiles : battery.cruisingRangeAcOnKm}'
+                        .replaceAll(' mi', '')
+                        .replaceAll(' km', '');
+                final range = double.tryParse(text.replaceAll(',', ''));
+                await prefs.setString('widgetRange',
+                    range == null ? '' : '${range.round()} ${miles ? 'miles' : 'km'}');
+              } catch (_) {}
+              await saveGreenLevel(battery);
+          """)
+
+          xml46 = RES + 'layout/widget_charge.xml'
+          cut(xml46, '            <TextView\n                android:id="@+id/widget_time"', '        </LinearLayout>\n    </LinearLayout>',
+              '''            <TextView
+                          android:id="@+id/widget_range"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="3dp"
+                          android:gravity="center"
+                          android:includeFontPadding="false"
+                          android:maxLines="1"
+                          android:textColor="#FFFFFFFF"
+                          android:textSize="22sp"
+                          android:textStyle="bold"
+                          android:visibility="gone" />
+          ''')
+          sub(xml46, '    <LinearLayout\n        android:id="@+id/widget_lock_row"',
+              '''    <TextView
+                  android:id="@+id/widget_time"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="top|end"
+                  android:layout_marginTop="2dp"
+                  android:layout_marginEnd="8dp"
+                  android:includeFontPadding="false"
+                  android:textColor="#FFB0BEC5"
+                  android:textSize="11sp" />
+
+              <LinearLayout
+                  android:id="@+id/widget_lock_row"''')
+
+          cj46 = JAVA + 'ChargeWidget.java'
+          sub(cj46, 'views.setTextViewText(R.id.widget_time, "");',
+              'views.setTextViewText(R.id.widget_time, "");\n                views.setViewVisibility(R.id.widget_range, android.view.View.GONE);')
+          sub(cj46, 'views.setTextViewText(R.id.widget_time, when);',
+              '''views.setTextViewText(R.id.widget_time, when);
+                          // Ideal range with A/C: number big, unit small
+                          String range = context
+                                  .getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                                  .getString("flutter.widgetRange", "");
+                          int gap = range.indexOf(' ');
+                          if (gap > 0) {
+                              android.text.SpannableString shown = new android.text.SpannableString(range);
+                              shown.setSpan(new android.text.style.RelativeSizeSpan(0.55f), gap,
+                                      range.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                              views.setTextViewText(R.id.widget_range, shown);
+                              views.setViewVisibility(R.id.widget_range, android.view.View.VISIBLE);
+                          } else {
+                              views.setViewVisibility(R.id.widget_range, android.view.View.GONE);
+                          }''')
+
+          # Holiday wording
+          sub(LIB + 'holiday.dart', 'After two weeks unused the car goes quiet', 'After two weeks without being driven the car goes quiet')
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
