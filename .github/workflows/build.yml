@@ -7643,6 +7643,20 @@ jobs:
                           views.setViewVisibility(R.id.widget_unit, shown);
           ''')
 
+          # --- Step 48: battery widget: range number and unit share a line, so the time is not clipped ---
+          xml48 = RES + 'layout/widget_charge.xml'
+          cut(xml48, '<TextView\n    android:id="@+id/widget_range"', '<TextView\n    android:id="@+id/widget_time"',
+              """<LinearLayout
+              android:layout_width="wrap_content"
+              android:layout_height="wrap_content"
+              android:orientation="horizontal">
+
+          """ + text47('widget_range', 23, '\n    android:visibility="gone"')
+              + text47('widget_unit', 12, '\n    android:layout_marginStart="3dp"\n    android:visibility="gone"', bold=False)
+              + """</LinearLayout>
+
+          """)
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
