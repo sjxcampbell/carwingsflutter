@@ -7041,7 +7041,7 @@ jobs:
                   Text(
                     name,
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white70, fontSize: 12.0),
+                    style: TextStyle(color: Colors.white70, fontSize: 11.0),
                   ),
                   const SizedBox(height: 2.0),
                   Row(
@@ -7053,12 +7053,12 @@ jobs:
                         time[0],
                         style: TextStyle(
                             color: Colors.white,
-                            fontSize: 26.0,
+                            fontSize: 22.0,
                             fontWeight: FontWeight.w600),
                       ),
                       if (time[1].isNotEmpty)
                         Text(' ${time[1]}',
-                            style: TextStyle(color: Colors.white, fontSize: 14.0)),
+                            style: TextStyle(color: Colors.white, fontSize: 13.0)),
                     ],
                   ),
                 ],
@@ -7073,17 +7073,17 @@ jobs:
                   Text(
                     value,
                     style: TextStyle(
-                        color: Colors.white, fontSize: 30.0, fontWeight: FontWeight.w600),
+                        color: Colors.white, fontSize: 26.0, fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(width: 6.0),
-                  Text(label, style: TextStyle(color: Colors.white70, fontSize: 12.0)),
+                  Text(label, style: TextStyle(color: Colors.white70, fontSize: 11.0)),
                 ],
               );
             }
 
           """)
           sub(bl45, "        Text(label, style: TextStyle(color: Colors.white, fontSize: 12.0)),\n      ],\n    );\n  }\n\n  Color _ringColour",
-              "        Text(label,\n            style: TextStyle(\n                color: Colors.white,\n                fontSize: 13.0,\n                fontWeight: FontWeight.bold)),\n      ],\n    );\n  }\n\n  Color _ringColour")
+              "        Text(label,\n            style: TextStyle(\n                color: Colors.white,\n                fontSize: 12.0,\n                fontWeight: FontWeight.bold)),\n      ],\n    );\n  }\n\n  Color _ringColour")
           cut(bl45, "  _withValues(\n    DateTime? date,", "  @override\n  Widget build(BuildContext context) {", r"""  _withValues(
               DateTime? date,
               bool isCharging,
@@ -7112,7 +7112,7 @@ jobs:
               return Column(
                 children: <Widget>[
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16.0, 4.0, 16.0, 4.0),
+                    padding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 4.0),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: <Widget>[
@@ -7122,7 +7122,7 @@ jobs:
                             fit: BoxFit.scaleDown,
                             child: SleekCircularSlider(
                               appearance: CircularSliderAppearance(
-                                size: 176.0,
+                                size: 164.0,
                                 angleRange: 360,
                                 startAngle: 270,
                                 customWidths: CustomSliderWidths(
@@ -7149,7 +7149,7 @@ jobs:
                                       Text(
                                         'Battery level',
                                         style: TextStyle(
-                                            color: Colors.white70, fontSize: 13.0),
+                                            color: Colors.white70, fontSize: 12.0),
                                       ),
                                       Row(
                                         mainAxisSize: MainAxisSize.min,
@@ -7159,14 +7159,14 @@ jobs:
                                           Text(
                                             '${percentage.floor()}',
                                             style: TextStyle(
-                                                fontSize: 48.0,
+                                                fontSize: 44.0,
                                                 fontWeight: FontWeight.w600,
                                                 color: ringColour),
                                           ),
                                           Text(
                                             '%',
                                             style: TextStyle(
-                                                fontSize: 20.0, color: ringColour),
+                                                fontSize: 18.0, color: ringColour),
                                           ),
                                         ],
                                       ),
@@ -7191,7 +7191,7 @@ jobs:
                                 const SizedBox(width: 4.0),
                                 Text(
                                   date != null ? DateFormat("EEE H:mm").format(date) : '-',
-                                  style: TextStyle(color: Colors.white70, fontSize: 13.0),
+                                  style: TextStyle(color: Colors.white70, fontSize: 12.0),
                                 ),
                                 _isLoading
                                     ? WidgetRotater(
@@ -7213,10 +7213,10 @@ jobs:
                               'Ideal range (${_generalSettings.useMiles ? 'miles' : 'km'})',
                               style: TextStyle(
                                   color: Colors.white70,
-                                  fontSize: 13.0,
+                                  fontSize: 12.0,
                                   fontWeight: FontWeight.w600),
                             ),
-                            const SizedBox(height: 6.0),
+                            const SizedBox(height: 4.0),
                             _rangeRow(rangeOff, 'without A/C'),
                             const SizedBox(height: 4.0),
                             _rangeRow(rangeOn, 'with A/C'),
@@ -7227,7 +7227,7 @@ jobs:
                   ),
                   Container(
                     margin: const EdgeInsets.symmetric(horizontal: 16.0),
-                    padding: const EdgeInsets.fromLTRB(16.0, 12.0, 16.0, 12.0),
+                    padding: const EdgeInsets.fromLTRB(16.0, 10.0, 16.0, 10.0),
                     decoration: BoxDecoration(
                       color: Colors.white.withOpacity(0.12),
                       borderRadius: BorderRadius.circular(16.0),
@@ -7239,10 +7239,10 @@ jobs:
                           textAlign: TextAlign.center,
                           style: TextStyle(
                               color: Colors.white70,
-                              fontSize: 13.0,
+                              fontSize: 12.0,
                               fontWeight: FontWeight.w600),
                         ),
-                        const SizedBox(height: 8.0),
+                        const SizedBox(height: 6.0),
                         FutureBuilder<ChargeSetup>(
                           future: ChargeRates.setup(),
                           initialData: ChargeSetup(ChargeRates.defaultNames,
