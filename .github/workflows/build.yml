@@ -7672,6 +7672,214 @@ jobs:
               'android:layout_width="50dp"\n        android:layout_height="50dp"')
           sub(xml50, 'android:textSize="17dp"', 'android:textSize="16dp"')
 
+          # --- Step 51: battery widget redesign; no wake from a widget start if the reading is recent;
+          # --- charging times to the nearest 15 minutes; climate target temperature wording ---
+          def text51(name, size, extra='', colour='#FFFFFFFF', bold=True, lines=1):
+              return f'''<TextView
+              android:id="@+id/{name}"
+              android:layout_width="wrap_content"
+              android:layout_height="wrap_content"
+              android:gravity="center"
+              android:includeFontPadding="false"
+              android:maxLines="{lines}"
+              android:textColor="{colour}"
+              android:textSize="{size}dp"''' + ('\n    android:textStyle="bold"' if bold else '') + extra + ' />\n'
+
+          write(RES + 'layout/widget_charge.xml', '''<?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/widget_root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/widget_bg"
+              android:paddingStart="6dp"
+              android:paddingEnd="6dp"
+              android:paddingTop="3dp"
+              android:paddingBottom="3dp">
+
+          <LinearLayout
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:layout_marginStart="4dp"
+              android:layout_marginBottom="18dp"
+              android:orientation="horizontal">
+
+              <!-- The ring is 68dp, and shrinks by itself on a shorter widget -->
+              <FrameLayout
+                  android:layout_width="68dp"
+                  android:layout_height="match_parent">
+
+                  <ImageView
+                      android:id="@+id/widget_ring"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent"
+                      android:scaleType="fitCenter" />
+
+          ''' + text51('widget_percent', 23, '\n    android:layout_gravity="center"\n    android:text="--"') + '''    </FrameLayout>
+
+              <LinearLayout
+                  android:layout_width="0dp"
+                  android:layout_height="match_parent"
+                  android:layout_marginStart="6dp"
+                  android:layout_marginBottom="5dp"
+                  android:layout_weight="1"
+                  android:gravity="center"
+                  android:orientation="vertical">
+
+          ''' + text51('widget_status', 12, '\n    android:text="Open the app"', lines=2)
+              + '''<LinearLayout
+              android:layout_width="wrap_content"
+              android:layout_height="wrap_content"
+              android:layout_marginTop="1dp"
+              android:orientation="horizontal">
+
+          ''' + text51('widget_range', 19, '\n    android:visibility="gone"')
+              + text51('widget_unit', 11, '\n    android:layout_marginStart="3dp"\n    android:visibility="gone"', bold=False)
+              + '''</LinearLayout>
+
+          ''' + text51('widget_time', 12, colour='#FFB0BEC5', bold=False) + '''    </LinearLayout>
+          </LinearLayout>
+
+          <LinearLayout
+              android:id="@+id/widget_lock_row"
+              android:layout_width="wrap_content"
+              android:layout_height="wrap_content"
+              android:layout_gravity="bottom|center_horizontal"
+              android:gravity="center_vertical"
+              android:orientation="horizontal"
+              android:visibility="gone">
+
+              <ImageView
+                  android:id="@+id/widget_lock"
+                  android:layout_width="13dp"
+                  android:layout_height="13dp" />
+
+          ''' + text51('widget_lock_text', 12, '\n    android:layout_marginStart="4dp"') + '''</LinearLayout>
+          </FrameLayout>
+          ''')
+
+          cj51 = JAVA + 'ChargeWidget.java'
+          sub(cj51, '(plugged ? "PLUGGED IN" : "NOT PLUGGED IN")', '(plugged ? "PLUGGED IN" : "NOT\\nPLUGGED IN")')
+          sub(cj51, 'views.setTextViewText(R.id.widget_percent, percent + "%");',
+              '''android.text.SpannableString figure = new android.text.SpannableString(percent + "%");
+                          figure.setSpan(new android.text.style.RelativeSizeSpan(0.5f), figure.length() - 1,
+                                  figure.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                          views.setTextViewText(R.id.widget_percent, figure);
+                          views.setTextViewTextSize(R.id.widget_percent,
+                                  android.util.TypedValue.COMPLEX_UNIT_DIP, percent >= 100 ? 21 : 23);''')
+
+          # Remember that the battery widget opened the app (the launch note is used up by the log)
+          ma51 = JAVA + 'MainActivity.java'
+          sub(ma51, '    private String launchNote = null;\n',
+              '    private String launchNote = null;\n    private long batteryTapTime = 0;\n')
+          sub(ma51, '        launchNote = "opened " + from + ", " + how;\n',
+              '        launchNote = "opened " + from + ", " + how;\n        batteryTapTime = from.equals("from the battery widget") ? System.currentTimeMillis() : 0;\n')
+          sub(ma51, '                    } else if (call.method.equals("toBack")) {',
+              '''                    } else if (call.method.equals("fromBatteryWidget")) {
+                                  boolean recent = System.currentTimeMillis() - batteryTapTime < 120000L;
+                                  batteryTapTime = 0;
+                                  result.success(recent);
+                              } else if (call.method.equals("toBack")) {''')
+
+          bl51 = LIB + 'battery_latest.dart'
+          sub(bl51, "import 'package:carwingsflutter/nissanconnect/charge_rates.dart';",
+              "import 'package:carwingsflutter/nissanconnect/charge_rates.dart';\nimport 'package:carwingsflutter/nissanconnect/job_log.dart';\nimport 'package:flutter/services.dart';")
+          sub(bl51, "    WidgetsBinding.instance.addObserver(this);\n    _update();\n",
+              "    WidgetsBinding.instance.addObserver(this);\n    _update(opening: true);\n")
+          cut(bl51, '  _update() async {', '  /// Whole hours to 100%', r"""  /// Opened by the battery widget with a reading under 3 hours old: no need to wake the car
+            Future<bool> _recentEnough() async {
+              try {
+                final fromWidget = await const MethodChannel('mtc/widgets')
+                        .invokeMethod<bool>('fromBatteryWidget') ??
+                    false;
+                final battery = _battery;
+                if (!fromWidget || battery == null) return false;
+                if (DateTime.now().difference(battery.dateTime).inMinutes >= 180) {
+                  return false;
+                }
+                await JobLog.add(
+                    'opened from the battery widget: reading under 3 h old, car not woken');
+                return true;
+              } catch (_) {
+                return false;
+              }
+            }
+
+            /// [opening] is the first load; the refresh arrow always wakes the car
+            Future<void> _update({bool opening = false}) async {
+              setState(() {
+                _isLoading = true;
+              });
+              try {
+                await _getBatteryStatusLatest();
+                if (opening && await _recentEnough()) return;
+                await _getBatteryStatus();
+                await _getBatteryStatusLatest();
+              } finally {
+                if (mounted) {
+                  setState(() {
+                    _isLoading = false;
+                  });
+                }
+              }
+            }
+
+          """)
+          cut(bl51, '  /// Whole hours to 100%', '  Widget _rangeRow(', r"""  /// Time to 100% to the nearest 15 minutes, as value and unit pairs
+            List<String> _hours(double level, double rate) {
+              if (level >= 99.5) return ['Full', ''];
+              if (rate <= 0) return ['-', ''];
+              final exact = (100 - level) / rate * 60;
+              if (exact < 15) return ['<15', 'min'];
+              final total = (exact / 15).round() * 15;
+              final hours = total ~/ 60;
+              final minutes = total % 60;
+              return [
+                if (hours > 0) ...['$hours', hours == 1 ? 'hr' : 'hrs'],
+                if (minutes > 0) ...['$minutes', 'min'],
+              ];
+            }
+
+            Widget _chargeColumn(String name, List<String> time) {
+              return Column(
+                children: <Widget>[
+                  Text(
+                    name,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white70, fontSize: 11.0),
+                  ),
+                  const SizedBox(height: 2.0),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: <Widget>[
+                        for (var i = 0; i < time.length; i += 2) ...[
+                          if (i > 0) const SizedBox(width: 5.0),
+                          Text(
+                            time[i],
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 22.0,
+                                fontWeight: FontWeight.w600),
+                          ),
+                          if (time[i + 1].isNotEmpty)
+                            Text(' ${time[i + 1]}',
+                                style: TextStyle(color: Colors.white, fontSize: 13.0)),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            }
+
+          """)
+
+          sub(LIB + 'climate_control_page.dart', "'${_sliderDesiredCabinTemperature.floor()}°C',",
+              "'Target temperature is ${_sliderDesiredCabinTemperature.floor()}°C',")
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
