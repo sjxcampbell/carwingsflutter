@@ -7913,6 +7913,14 @@ jobs:
               '    <ImageView\n        android:layout_width="16dp"\n        android:layout_height="16dp"\n        android:layout_gravity="top|start"',
               '</FrameLayout>', '')
 
+          # --- Step 55: battery widget: the time was clipped on a 95dp tall widget (hers; his is about 102dp) ---
+          xml55 = RES + 'layout/widget_charge.xml'
+          sub(xml55, '\n        android:layout_marginBottom="5dp"', '')
+          sub(xml55, 'android:layout_marginTop="3dp"\n    android:baselineAligned="false"',
+              'android:layout_marginTop="2dp"\n    android:baselineAligned="false"')
+          sub(xml55, 'android:id="@+id/widget_time"\n    android:layout_marginTop="3dp"',
+              'android:id="@+id/widget_time"\n    android:layout_marginTop="1dp"')
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
