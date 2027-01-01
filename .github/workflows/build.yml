@@ -7880,6 +7880,15 @@ jobs:
           sub(LIB + 'climate_control_page.dart', "'${_sliderDesiredCabinTemperature.floor()}°C',",
               "'Target temperature is ${_sliderDesiredCabinTemperature.floor()}°C',")
 
+          # --- Step 52: battery widget: slightly smaller ring, so "PLUGGED IN" fits beside it ---
+          xml52 = RES + 'layout/widget_charge.xml'
+          sub(xml52, 'android:layout_width="68dp"\n        android:layout_height="match_parent">',
+              'android:layout_width="61dp"\n        android:layout_height="match_parent">')
+          sub(xml52, 'android:layout_marginStart="6dp"\n        android:layout_marginBottom="5dp"',
+              'android:layout_marginStart="4dp"\n        android:layout_marginBottom="5dp"')
+          sub(xml52, 'android:textSize="23dp"', 'android:textSize="21dp"')
+          sub(JAVA + 'ChargeWidget.java', 'percent >= 100 ? 21 : 23);', 'percent >= 100 ? 18 : 21);')
+
           print('MTC Leaf changes applied')
           MODSCRIPT
           python3 "$RUNNER_TEMP/mod.py"
